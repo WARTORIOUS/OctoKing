@@ -1,0 +1,17 @@
+[package]
+name = "octoking-mod-explorer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+octoking-core = { path = "../octoking-core" }
+octoking-ui = { path = "../octoking-ui" }
+octoking-mod-search = { path = "../octoking-mod-search" }
+egui = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+dirs = { workspace = true }
+chrono = { workspace = true }
+image = { workspace = true }

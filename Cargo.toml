@@ -1,0 +1,71 @@
+[package]
+name = "octoking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "OctoKing — Classic '98-Style Software Suite (One Brain. Many Tentacles.)"
+
+[workspace]
+members = [
+    ".",
+    "crates/octoking-core",
+    "crates/octoking-ui",
+    "crates/octoking-audio",
+    "crates/octoking-mod-notepad",
+    "crates/octoking-mod-paint",
+    "crates/octoking-mod-search",
+    "crates/octoking-mod-calc",
+    "crates/octoking-mod-explorer",
+    "crates/octoking-mod-sound",
+    "crates/octoking-mod-image-viewer",
+    "crates/octoking-mod-archive",
+    "crates/octoking-media",
+    "crates/octoking-mod-player",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.5.0"
+edition = "2021"
+license = "MIT"
+authors = ["David William Beck"]
+
+[workspace.dependencies]
+eframe = "0.31"
+egui = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+arboard = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
+dirs = "6"
+open = "5"
+chrono = "0.4"
+cpal = "0.15"
+hound = "3.5"
+symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "wav", "pcm", "isomp4", "aac"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+libloading = "0.8"
+
+[dependencies]
+octoking-core = { path = "crates/octoking-core" }
+octoking-ui = { path = "crates/octoking-ui" }
+octoking-mod-notepad = { path = "crates/octoking-mod-notepad" }
+octoking-mod-paint = { path = "crates/octoking-mod-paint" }
+octoking-mod-search = { path = "crates/octoking-mod-search" }
+octoking-mod-calc = { path = "crates/octoking-mod-calc" }
+octoking-mod-explorer = { path = "crates/octoking-mod-explorer" }
+octoking-mod-sound = { path = "crates/octoking-mod-sound" }
+octoking-mod-image-viewer = { path = "crates/octoking-mod-image-viewer" }
+octoking-mod-archive = { path = "crates/octoking-mod-archive" }
+octoking-mod-player = { path = "crates/octoking-mod-player" }
+eframe = { workspace = true }
+egui = { workspace = true }
+dirs = { workspace = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1

@@ -1,0 +1,11 @@
+/target/
+/dist/
+/octoking_data/
+/media_engine/
+portable.flag
+/.agents/
+AGENTS.md
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

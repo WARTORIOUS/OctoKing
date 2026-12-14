@@ -1,0 +1,31 @@
+GNU LESSER GENERAL PUBLIC LICENSE (LGPL) NOTICE FOR OCTOKING MEDIA ENGINE
+
+OctoKing optionally integrates the VideoLAN libVLC multimedia library at runtime
+via dynamic loading (`libloading`).
+
+1. libVLC License & Replacement Rights:
+   - The core `libvlc` library is licensed under the GNU Lesser General Public
+     License version 2.1 or later (LGPLv2.1+).
+   - Users are expressly permitted to inspect, modify, relink, or replace the
+     dynamically loaded `libvlc` libraries used by OctoKing by placing their
+     own compatible builds inside:
+         <OctoKing Folder>\media_engine\vlc\
+     (containing `libvlc.dll`, `libvlccore.dll`, and the `plugins\` folder on
+     Windows, or the corresponding shared libraries on macOS/Linux).
+   - If `libvlc` is absent, incompatible, or removed by the user, OctoKing Media
+     Player automatically falls back to its built-in MIT-licensed native audio
+     playback engine (`octoking-audio`).
+
+2. VLC Plugins & GPLv2+ Notice:
+   - Full upstream VLC builds include both LGPLv2.1+ and GPLv2+ codec/plugin
+     modules. See `licenses\vlc\COPYING.txt` for the GNU General Public License
+     and `licenses\vlc\AUTHORS.txt` for upstream contributors.
+   - Official VideoLAN source code is available at:
+       https://www.videolan.org/vlc/download-sources.html
+
+3. No Endorsement / Trademarks:
+   - "VLC" and "VideoLAN" are trademarks of the VideoLAN non-profit
+     organization. Project OctoKing is independent software and is not
+     affiliated with or endorsed by VideoLAN.
+   - "Winamp" is referenced strictly as historical inspiration; OctoKing includes
+     no proprietary third-party skins or binaries.
