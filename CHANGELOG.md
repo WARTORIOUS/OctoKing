@@ -1,5 +1,24 @@
 # Changelog — OctoKing
 
+## v0.6.0 (2026-12-14)
+
+### OctoKing Media Player (`crates/octoking-mod-player/`, `player`)
+- **Video-Only Full Screen (`F`) vs App Window Full Screen (`Shift+F`)**: Separated true video full screen from full-screening the whole player window. Pressing `F`, clicking **`Video FS`** on the toolbar, clicking **`Video Fullscreen (F)`** inside the video pane, or double-clicking the video canvas now fills the entire screen with an edge-to-edge black video canvas and an auto-hiding `2.5s` HUD overlay (with Seek, Previous/Play/Pause/Next, Volume/Mute, Aspect Ratio cycle, and `Exit Full Screen (Esc)`), cleanly restoring the window's previous fullscreen state on exit or `Esc` without accidental exits when clicking HUD controls. Added a right-click context menu on the video canvas and unit tests covering fullscreen state transitions.
+
+### Desktop Hub, Click-to-Front, Taskbar & Standalone Shell (`octoking-ui`, `src/main.rs`)
+- **Persistent Desktop Hub Full Screen (`F11`)**: Added a **`Full Screen`** / **`Exit Full`** tray button on the taskbar, `Full Screen   F11` in the Desktop right-click menu, and `F11` keyboard toggle. Desktop fullscreen state is saved in `"desktop_fullscreen"` (and on exit) and applied cleanly at launch via `ViewportBuilder::with_fullscreen(true)`. Also added **`Full Screen`** (`F11`) to Standalone native app utility strips.
+- **Click-to-Front & Windows-Default Taskbar (`shell.rs`)**: Tracked `active_window_id` cleanly so clicking any covered or background window (even when a tooltip was showing) brings it to front and activates it. Taskbar items now stay in stable left-to-right creation order (`win.id`) instead of jumping on Z-order changes, clicking any background, covered, minimized, or unfocused taskbar item always brings it to front first (only minimizing if already the active focused window), and right-clicking any taskbar item opens a classic window context menu (`Bring to Front`/`Restore`, `Minimize`, `Maximize`/`Restore Size`, `Pop Out to Native Window`, `Close`).
+
+### New Tentacle: Get Additional Programs (`crates/octoking-mod-programs/`, `--module programs`)
+- Added **Get Additional Programs** (module #10, `IconId::Programs` pixel art icon, Start Menu & optional Desktop shortcuts, aliases `get-programs`, `more`, `more-programs`, `additional`, `pasteking`, `speakking`) featuring a cleanly padded scrollable catalogue for **PasteKing** and **SpeakKing: Two Free, Offline Tools for Your Computer** with direct browser links to GitHub Releases, SourceForge, source repositories, PasteKing video tutorial, `dwbeck.com`, GitHub portfolio, YouTube, PayPal, and clipboard link copy.
+
+### Packaging & Verification
+- Bumped `Cargo.toml` and `packaging/octoking_setup.iss` to `0.6.0`.
+- `cargo test --workspace`: **91 / 91 tests passed** (`0` failed); `cargo clippy` on modified crates (`-D warnings`): `0` warnings.
+- Stripped release binary (`octoking.exe`): **13,117,440 bytes** (`12.51 MiB`).
+- Inno Setup installer (`OctoKing_Setup_v0.6.0.exe`): **5,692,676 bytes** (`5.43 MiB`).
+- Verified live OpenGL rendered UI across Standalone & Desktop **Get Additional Programs** and **Media Player** (`Video FS` / `Video Fullscreen (F)`).
+
 ## v0.5.0 (2026-12-12)
 
 ### Multi-Window Focus & Stability Fixes (`octoking-ui`, `explorer`, `archive`)

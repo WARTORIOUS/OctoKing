@@ -13,6 +13,7 @@ use octoking_mod_image_viewer::ImageViewerModule;
 use octoking_mod_notepad::NotepadModule;
 use octoking_mod_paint::PaintModule;
 use octoking_mod_player::PlayerModule;
+use octoking_mod_programs::ProgramsModule;
 use octoking_mod_search::SearchModule;
 use octoking_mod_sound::SoundModule;
 use octoking_ui::{OctoShell, ShortcutCallbacks, StandaloneShell};
@@ -28,6 +29,7 @@ fn module_icon_bytes(module_id: &str) -> &'static [u8] {
         "image-viewer" => include_bytes!("../assets/icons/image-viewer_64.png"),
         "archive" => include_bytes!("../assets/icons/archive_64.png"),
         "player" => include_bytes!("../assets/icons/player_64.png"),
+        "programs" => include_bytes!("../assets/icons/programs_64.png"),
         _ => include_bytes!("../assets/icons/octoking_64.png"),
     }
 }
@@ -127,6 +129,19 @@ fn build_registry() -> ModuleRegistry {
             ],
         },
         || Box::new(PlayerModule::new()),
+    );
+
+    registry.register(
+        ModuleMeta {
+            id: "programs",
+            name: "Get Additional Programs",
+            description: "Free offline tools by David William Beck: PasteKing and SpeakKing, with links.",
+            category: ModuleCategory::Internet,
+            icon: IconId::Programs,
+            default_size: [720.0, 640.0],
+            supported_extensions: &[],
+        },
+        || Box::new(ProgramsModule::new()),
     );
 
     // Note: Paint retains png/jpg/jpeg/bmp/gif as default image editor; Image Viewer claims webp
@@ -283,6 +298,14 @@ fn main() -> eframe::Result<()> {
         .with_title(&window_title)
         .with_inner_size(initial_size)
         .with_min_inner_size(min_size);
+    if standalone_module.is_none()
+        && std::env::var_os("OCTOKING_DUMP_PPM").is_none()
+        && settings
+            .get_module_pref::<bool>("desktop_fullscreen")
+            .unwrap_or(false)
+    {
+        viewport = viewport.with_fullscreen(true);
+    }
     if let Ok(icon) = eframe::icon_data::from_png_bytes(icon_bytes) {
         viewport = viewport.with_icon(icon);
     }

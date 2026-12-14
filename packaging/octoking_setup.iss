@@ -1,5 +1,5 @@
 #define MyAppName "OctoKing"
-#define MyAppVersion "0.5.0"
+#define MyAppVersion "0.6.0"
 #define MyAppPublisher "David William Beck"
 #define MyAppURL "https://www.dwbeck.com"
 #define MyAppExeName "octoking.exe"
@@ -53,6 +53,7 @@ Name: "{group}\OctoKing Sound Studio"; Filename: "{app}\{#MyAppExeName}"; Parame
 Name: "{group}\OctoKing Image Viewer"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--module image-viewer"; IconFilename: "{app}\assets\icons\image-viewer.ico"; Comment: "Image viewer with slideshow, zoom/pan, crop, and color adjustments"
 Name: "{group}\OctoKing Archive Manager"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--module archive"; IconFilename: "{app}\assets\icons\archive.ico"; Comment: "Browse, extract, quick-view, and create ZIP archives"
 Name: "{group}\OctoKing Media Player"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--module player"; IconFilename: "{app}\assets\icons\player.ico"; Comment: "Winamp-inspired music & video player with libVLC, EQ, playlists, and converter"
+Name: "{group}\Get Additional Programs"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--module programs"; IconFilename: "{app}\assets\icons\programs.ico"; Comment: "Free offline tools: PasteKing and SpeakKing"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 ; Optional Desktop shortcuts
@@ -66,6 +67,7 @@ Name: "{autodesktop}\OctoKing Sound Studio"; Filename: "{app}\{#MyAppExeName}"; 
 Name: "{autodesktop}\OctoKing Image Viewer"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--module image-viewer"; IconFilename: "{app}\assets\icons\image-viewer.ico"; Tasks: desktopicons
 Name: "{autodesktop}\OctoKing Archive Manager"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--module archive"; IconFilename: "{app}\assets\icons\archive.ico"; Tasks: desktopicons
 Name: "{autodesktop}\OctoKing Media Player"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--module player"; IconFilename: "{app}\assets\icons\player.ico"; Tasks: desktopicons
+Name: "{autodesktop}\Get Additional Programs"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--module programs"; IconFilename: "{app}\assets\icons\programs.ico"; Tasks: desktopicons
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

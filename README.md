@@ -6,7 +6,7 @@ OctoKing is a lightweight, zero-bloat native desktop suite written in Rust and i
 
 ---
 
-## Included Tentacles (9 Modules)
+## Included Tentacles (10 Modules)
 
 - **OctoKing Paint (`--module paint`)**
   - Classic pixel-editing canvas with 1x–8x nearest-neighbour zoom and pixel grid overlay.
@@ -29,8 +29,10 @@ OctoKing is a lightweight, zero-bloat native desktop suite written in Rust and i
   - Multi-selection (`Ctrl+Click`, `Shift+Click`, `Ctrl+A`, and rubber-band marquee selection) plus click-and-drag **Move** (hold `Ctrl` to **Copy**) onto subfolder rows/tiles, sidebar Quick Access/Drives/Subfolders, or top Path breadcrumbs.
   - Collapsible Preview pane (8 KB text snippet, lazy 512 px image thumbnail, media resolution/aspect metadata), full file operations (Cut/Copy/Paste, `F2` Rename, New Folder, Delete confirmation), `Deep Search Here...` integration, and `Open in OctoKing ...` context-menu handoff to Notepad, Paint, Image Viewer, Sound Studio, Media Player, and Archive Manager.
 - **OctoKing Media Player (`--module player`)**
-  - Classic Winamp-inspired dark LCD deck (`MM:SS` / `-MM:SS`), live 16-bar Spectrum/Oscilloscope visualizer with peak caps, seek bar, volume (`0–150%`) + mute, playback speed (`0.5x–2.0x`), Shuffle/Repeat, 10-band Audio Equalizer with 9 presets, playlists (`.m3u`/`.m3u8`, folder scan, drag-and-drop), network streams (`http`/`https`/`rtsp`), playback history & recent files, embedded video playback with Fullscreen (`F`), Aspect Ratio, multiple audio & subtitle tracks (`.srt`/`.ass`), and a lazily initialized **Convert / Extract Audio** tool (`WAV`, `MP3`, `FLAC`, `OGG`, `MP4`).
+  - Classic Winamp-inspired dark LCD deck (`MM:SS` / `-MM:SS`), live 16-bar Spectrum/Oscilloscope visualizer with peak caps, seek bar, volume (`0–150%`) + mute, playback speed (`0.5x–2.0x`), Shuffle/Repeat, 10-band Audio Equalizer with 9 presets, playlists (`.m3u`/`.m3u8`, folder scan, drag-and-drop), network streams (`http`/`https`/`rtsp`), playback history & recent files, embedded video playback with **Video Fullscreen (video only: `F`, `Video FS` button, or double-click video)** plus **App Window Fullscreen (`Shift+F`)**, Aspect Ratio, multiple audio & subtitle tracks (`.srt`/`.ass`), and a lazily initialized **Convert / Extract Audio** tool (`WAV`, `MP3`, `FLAC`, `OGG`, `MP4`).
   - Powered by an isolated, lazily loaded dynamic VideoLAN `libVLC` backend (`octoking-media`) with automatic built-in offline audio fallback (`octoking-audio`) when `libVLC` is absent — zero VLC overhead at startup.
+- **Get Additional Programs (`--module programs`)**
+  - Lightweight offline-friendly catalogue window introducing **PasteKing** (one-click desktop helper for Windows) and **SpeakKing** (free offline text-to-speech reader powered by Kokoro-82M for Windows, Mac & Linux), with quick links to download pages on GitHub and SourceForge, video guide, `dwbeck.com`, and clipboard link copy.
 - **OctoKing Sound Studio (`--module sound`)**
   - Classic Sound Recorder & multi-layer audio studio powered by the shared `octoking-audio` engine (`cpal` + `symphonia` + `hound`).
   - Live microphone recording and playback with input/output device selectors, LED status indicator, peak VU meter, seekable time ruler, and zoomable multi-layer waveform timeline with mute/solo/pan/offset controls.
@@ -47,7 +49,7 @@ OctoKing is a lightweight, zero-bloat native desktop suite written in Rust and i
 ## Shared Suite Features
 
 - **Genuine Lazy Loading**: Launching OctoKing or `--module notepad` constructs only the requested module; closed tentacles run `on_shutdown()` and release memory immediately.
-- **Standalone Native Windows & Desktop Hub Mode**: Start Menu shortcuts and `--module <id>` launch clean standalone native OS windows with a slim utility strip (**Pin Top**, **Credits**, **Desktop**). Launching `octoking.exe` with no arguments opens the Classic '98 **Desktop Hub** (featuring draggable persistent icons, rubber-band marquee multi-select + group drag, **Snap to Grid** / **Arrange Icons**, 8-direction internal window resizing, and a `^` Pop Out button), and `--in-desktop --module <id>` opens/forwards a tentacle inside an existing Desktop Hub via single-instance IPC (`octoking.ipc`).
+- **Standalone Native Windows & Desktop Hub Mode**: Start Menu shortcuts and `--module <id>` launch clean standalone native OS windows with a slim utility strip (**Pin Top**, **Full Screen** / `F11`, **Credits**, **Desktop**). Launching `octoking.exe` with no arguments opens the Classic '98 **Desktop Hub** (featuring a **Full Screen** tray button & `F11` shortcut that remembers your fullscreen choice on restart, draggable persistent icons, rubber-band marquee multi-select + group drag, **Snap to Grid** / **Arrange Icons**, 8-direction internal window resizing, Windows-default creation-order taskbar with bring-to-front + right-click window menus, and a `^` Pop Out button), and `--in-desktop --module <id>` opens/forwards a tentacle inside an existing Desktop Hub via single-instance IPC (`octoking.ipc`).
 - **Custom Desktop Shortcuts & Native Windows Icons**: Right-click the Desktop Hub (**Add to Desktop** -> `Add File / Program...`, `Link Existing Folder...`, `New Folder on Desktop...`) or drag-and-drop OS files/folders onto the desktop to pin custom shortcuts rendered with real extracted Windows icons. Folders always open inside **OctoKing Explorer**, while supported files open in their matching OctoKing tentacle.
 - **Expandable Start Menu & Credits Window**: Resize the Start Menu from its top/right edges (with all categories including `Audio & Video` and right-aligned pushpin favourite icons), and freely drag, resize, or maximize the **Credits & About** window.
 - **Pin to Top**: Keep OctoKing floating above other windows right from the utility strip or taskbar.
@@ -70,6 +72,7 @@ octoking.exe --module sound                Open OctoKing Sound Studio in a stand
 octoking.exe --module image-viewer         Open OctoKing Image Viewer in a standalone native window
 octoking.exe --module archive              Open OctoKing Archive Manager in a standalone native window
 octoking.exe --module player               Open OctoKing Media Player in a standalone native window
+octoking.exe --module programs             Open Get Additional Programs in a standalone native window
 octoking.exe --in-desktop --module notepad Open Notepad inside the Desktop Hub (IPC)
 octoking.exe --new-instance                Start a separate Desktop Hub instance
 octoking.exe --install-shortcuts           Create Start Menu "OctoKing" shortcuts

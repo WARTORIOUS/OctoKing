@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "octoking"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "dirs",
  "eframe",
@@ -2645,6 +2645,7 @@ dependencies = [
  "octoking-mod-notepad",
  "octoking-mod-paint",
  "octoking-mod-player",
+ "octoking-mod-programs",
  "octoking-mod-search",
  "octoking-mod-sound",
  "octoking-ui",
@@ -2652,7 +2653,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-audio"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cpal",
  "hound",
@@ -2661,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arboard",
  "dirs",
@@ -2674,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-media"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2686,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-archive"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "egui",
@@ -2699,7 +2700,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-calc"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "egui",
  "octoking-core",
@@ -2710,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-explorer"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2725,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-image-viewer"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "egui",
  "image",
@@ -2737,7 +2738,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-notepad"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "egui",
@@ -2749,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-paint"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "egui",
  "image",
@@ -2761,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-player"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2774,8 +2775,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "octoking-mod-programs"
+version = "0.6.0"
+dependencies = [
+ "egui",
+ "octoking-core",
+ "octoking-ui",
+]
+
+[[package]]
 name = "octoking-mod-search"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2788,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-sound"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "egui",
  "octoking-audio",
@@ -2800,7 +2810,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-ui"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "eframe",

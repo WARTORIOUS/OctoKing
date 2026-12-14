@@ -1,0 +1,11 @@
+[package]
+name = "octoking-mod-programs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+octoking-core = { path = "../octoking-core" }
+octoking-ui = { path = "../octoking-ui" }
+egui = { workspace = true }

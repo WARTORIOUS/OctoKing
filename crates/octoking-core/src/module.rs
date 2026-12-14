@@ -53,6 +53,7 @@ pub enum IconId {
     ImageViewer,
     Archive,
     Player,
+    Programs,
     Credits,
     Folder,
     File,
@@ -211,6 +212,14 @@ fn normalize_id_alias(id: &str) -> &str {
         || id.eq_ignore_ascii_case("winamp")
     {
         "player"
+    } else if id.eq_ignore_ascii_case("get-programs")
+        || id.eq_ignore_ascii_case("more")
+        || id.eq_ignore_ascii_case("more-programs")
+        || id.eq_ignore_ascii_case("additional")
+        || id.eq_ignore_ascii_case("pasteking")
+        || id.eq_ignore_ascii_case("speakking")
+    {
+        "programs"
     } else {
         id
     }

@@ -162,6 +162,7 @@ pub struct OctoShell {
     win_icons: WinIconCache,
     windows: Vec<WindowInstance>,
     next_window_id: u64,
+    active_window_id: Option<u64>,
     theme: ThemePreset,
     start_menu_open: bool,
     start_menu_size: [f32; 2],
@@ -191,6 +192,9 @@ pub struct OctoShell {
     pending_open_requests: Vec<(String, Option<PathBuf>, bool)>,
     last_desktop_rect: Rect,
     z_order_dirty: bool,
+    /// Desktop Hub is shown full screen (persisted as `desktop_fullscreen`).
+    fullscreen: bool,
+    startup_fullscreen_pending: bool,
     ppm_dump: PpmDumpState,
 }
 
@@ -219,6 +223,9 @@ impl OctoShell {
         let snap_to_grid = settings
             .get_module_pref::<bool>("desktop_snap_to_grid")
             .unwrap_or(false);
+        let fullscreen = settings
+            .get_module_pref::<bool>("desktop_fullscreen")
+            .unwrap_or(false);
         let default_folders_dir = settings.data_dir().join("DesktopFolders");
 
         let service_ctx = ServiceContext::new(cc.egui_ctx.clone(), settings);
@@ -234,6 +241,7 @@ impl OctoShell {
             win_icons: WinIconCache::new(),
             windows: Vec::new(),
             next_window_id: 1,
+            active_window_id: None,
             theme,
             start_menu_open: std::env::var_os("OCTOKING_OPEN_START_MENU").is_some(),
             start_menu_size,
@@ -267,6 +275,8 @@ impl OctoShell {
             pending_open_requests: Vec::new(),
             last_desktop_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 700.0)),
             z_order_dirty: false,
+            fullscreen,
+            startup_fullscreen_pending: fullscreen,
             ppm_dump: PpmDumpState::from_env(),
         };
 
@@ -386,6 +396,17 @@ impl OctoShell {
         self.drain_service_commands(win_id);
     }
 
+    /// Turn Desktop Hub full screen on/off and remember the choice for next launch.
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.fullscreen = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        let _ = self
+            .service_ctx
+            .settings
+            .set_module_pref("desktop_fullscreen", &on);
+        let _ = self.service_ctx.settings.save();
+    }
+
     fn focus_window(&mut self, win_id: u64) {
         if let Some(idx) = self.windows.iter().position(|w| w.id == win_id) {
             let was_minimized = self.windows[idx].minimized;
@@ -400,9 +421,23 @@ impl OctoShell {
                     .unwrap_or(self.windows.len())
             };
             self.windows.insert(insert_at, win);
+            self.active_window_id = Some(win_id);
+            self.desktop_has_focus = false;
+            self.start_menu_open = false;
             if was_minimized || idx != insert_at {
                 self.z_order_dirty = true;
             }
+        }
+    }
+
+    fn refresh_active_after_hide(&mut self, hidden_id: u64) {
+        if self.active_window_id == Some(hidden_id) {
+            self.active_window_id = self
+                .windows
+                .iter()
+                .rev()
+                .find(|w| !w.minimized)
+                .map(|w| w.id);
         }
     }
 
@@ -436,6 +471,8 @@ impl OctoShell {
             if self.confirm_close_id == Some(win_id) {
                 self.confirm_close_id = None;
             }
+            self.refresh_active_after_hide(win_id);
+            self.z_order_dirty = true;
         }
     }
 
@@ -1076,17 +1113,20 @@ impl OctoShell {
 
         // Pre-pass hit-test: when clicking a visible window (including one behind
         // another), bring it cleanly to front BEFORE laying out any Area this frame
-        // while never stealing clicks from Foreground/Tooltip layers (menus, modals).
+        // while never stealing clicks from Foreground modals/menus.
         if let Some(press_pos) = ctx.input(|i| {
             if i.pointer.any_pressed() {
-                i.pointer.interact_pos()
+                i.pointer
+                    .press_origin()
+                    .or_else(|| i.pointer.interact_pos())
+                    .or_else(|| i.pointer.latest_pos())
             } else {
                 None
             }
         }) {
-            let over_overlay = ctx.layer_id_at(press_pos).is_some_and(|l| {
-                matches!(l.order, Order::Foreground | Order::Tooltip | Order::Debug)
-            });
+            let over_overlay = ctx
+                .layer_id_at(press_pos)
+                .is_some_and(|l| l.order == Order::Foreground);
             if !over_overlay {
                 let candidates: Vec<(u64, Rect, bool)> = self
                     .windows
@@ -1095,14 +1135,12 @@ impl OctoShell {
                     .collect();
                 if let Some(hit_id) = topmost_window_at(&candidates, press_pos) {
                     self.focus_window(hit_id);
-                    self.start_menu_open = false;
-                    self.desktop_has_focus = false;
-                    self.z_order_dirty = true;
+                    self.credits.open = false;
                 }
             }
         }
 
-        if self.z_order_dirty || self.windows.len() > 1 {
+        if !self.windows.is_empty() {
             self.sync_window_z_order(ctx);
             self.z_order_dirty = false;
         }
@@ -1136,7 +1174,10 @@ impl OctoShell {
                 self.windows[idx].rect = r;
             }
 
-            let is_focused = top_non_min == Some(win_id);
+            let is_focused = !self.desktop_has_focus
+                && !self.start_menu_open
+                && !self.credits.open
+                && self.active_window_id.unwrap_or_else(|| top_non_min.unwrap_or(0)) == win_id;
             let win_rect = self.windows[idx].rect;
             let area_id = Id::new(("octo_win", win_id));
             let layer_id = LayerId::new(Order::Middle, area_id);
@@ -1336,6 +1377,7 @@ impl OctoShell {
                         });
                     if min_resp.clicked() {
                         self.windows[idx].minimized = true;
+                        self.refresh_active_after_hide(win_id);
                     }
 
                     // Maximize / Restore button
@@ -1464,6 +1506,7 @@ impl OctoShell {
 
         if let Some(id) = bring_to_front {
             self.focus_window(id);
+            self.credits.open = false;
         }
         if let Some(id) = toggle_pin_id {
             self.toggle_internal_pin(id);
@@ -1485,7 +1528,7 @@ impl OctoShell {
             self.request_close_window(id, false);
         }
 
-        if self.z_order_dirty {
+        if !self.windows.is_empty() {
             self.sync_window_z_order(ctx);
             self.z_order_dirty = false;
         }
@@ -1494,9 +1537,18 @@ impl OctoShell {
     fn render_taskbar(&mut self, ctx: &egui::Context) {
         let palette = active_palette(ctx);
         let top_non_min = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+        // Windows-style taskbar: clicking an unfocused, covered, or minimised item brings it to
+        // front; only clicking the currently active, foreground window's item minimises it.
+        let shell_focused = !self.desktop_has_focus && !self.start_menu_open && !self.credits.open;
+        let active_id = self.active_window_id;
+        let is_fullscreen = self.fullscreen;
+        let mut toggle_fullscreen = false;
 
         let mut focus_id: Option<u64> = None;
         let mut minimize_id: Option<u64> = None;
+        let mut toggle_max_id: Option<u64> = None;
+        let mut close_win_id: Option<u64> = None;
+        let mut popout_mod_id: Option<String> = None;
 
         egui::TopBottomPanel::bottom("octoking_taskbar")
             .exact_height(32.0)
@@ -1518,26 +1570,36 @@ impl OctoShell {
                         taskbar_icon_button(ui, &mut self.icons, IconId::Octopus, "OctoKing", self.start_menu_open, 92.0, &palette);
                     if start_clicked {
                         self.start_menu_open = !self.start_menu_open;
+                        if self.start_menu_open {
+                            self.active_window_id = None;
+                        }
                     }
 
                     classic_vertical_separator(ui);
 
-                    // Running window buttons (left-to-right; reserve space for right tray)
-                    let tray_reserve = 285.0;
+                    // Running window buttons stay in creation order (win.id ascending)
+                    let tray_reserve = 365.0;
                     let avail_for_tasks = (ui.available_width() - tray_reserve).max(60.0);
+                    let mut taskbar_order: Vec<usize> = (0..self.windows.len()).collect();
+                    taskbar_order.sort_by_key(|&i| self.windows[i].id);
+
                     ui.allocate_ui_with_layout(
                         Vec2::new(avail_for_tasks, 24.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.set_clip_rect(ui.max_rect());
-                            let btn_w = if self.windows.is_empty() {
+                            let btn_w = if taskbar_order.is_empty() {
                                 120.0
                             } else {
-                                ((avail_for_tasks - 8.0) / self.windows.len() as f32).clamp(72.0, 156.0)
+                                ((avail_for_tasks - 8.0) / taskbar_order.len() as f32).clamp(72.0, 156.0)
                             };
-                            for win in &self.windows {
-                                let is_active = !win.minimized && top_non_min == Some(win.id);
-                                if taskbar_icon_button(
+                            for idx in taskbar_order {
+                                let win = &self.windows[idx];
+                                let is_top = top_non_min == Some(win.id);
+                                let is_focused_win = active_id == Some(win.id);
+                                let is_active =
+                                    !win.minimized && is_top && is_focused_win && shell_focused;
+                                let resp = taskbar_icon_button_resp(
                                     ui,
                                     &mut self.icons,
                                     win.icon,
@@ -1545,13 +1607,58 @@ impl OctoShell {
                                     is_active,
                                     btn_w,
                                     &palette,
-                                ) {
-                                    if is_active {
-                                        minimize_id = Some(win.id);
-                                    } else {
-                                        focus_id = Some(win.id);
+                                );
+                                if resp.clicked() {
+                                    match taskbar_click_action(
+                                        is_top,
+                                        is_focused_win,
+                                        win.minimized,
+                                        shell_focused,
+                                    ) {
+                                        TaskbarClick::Minimize => minimize_id = Some(win.id),
+                                        TaskbarClick::Focus => focus_id = Some(win.id),
                                     }
                                 }
+                                let win_id = win.id;
+                                let win_minimized = win.minimized;
+                                let win_maximized = win.maximized;
+                                let win_mod_id = win.module_id.clone();
+                                resp.context_menu(|ui| {
+                                    let front_lbl = if win_minimized {
+                                        "Restore / Bring to Front"
+                                    } else {
+                                        "Bring to Front"
+                                    };
+                                    if ui.button(front_lbl).clicked() {
+                                        focus_id = Some(win_id);
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .add_enabled(!win_minimized, egui::Button::new("Minimize"))
+                                        .clicked()
+                                    {
+                                        minimize_id = Some(win_id);
+                                        ui.close_menu();
+                                    }
+                                    let max_lbl = if win_maximized {
+                                        "Restore Size"
+                                    } else {
+                                        "Maximize"
+                                    };
+                                    if ui.button(max_lbl).clicked() {
+                                        toggle_max_id = Some(win_id);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Pop Out to Native Window").clicked() {
+                                        popout_mod_id = Some(win_mod_id.clone());
+                                        ui.close_menu();
+                                    }
+                                    classic_separator(ui);
+                                    if ui.button("Close").clicked() {
+                                        close_win_id = Some(win_id);
+                                        ui.close_menu();
+                                    }
+                                });
                             }
                         },
                     );
@@ -1591,6 +1698,9 @@ impl OctoShell {
                             &palette,
                         ) {
                             self.credits.toggle();
+                            if self.credits.open {
+                                self.active_window_id = None;
+                            }
                         }
 
                         // OS Always-on-top Pin toggle
@@ -1632,6 +1742,15 @@ impl OctoShell {
                             };
                             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
                         }
+
+                        // Desktop Hub full screen toggle (also F11)
+                        let fs_label = if is_fullscreen { "Exit Full" } else { "Full Screen" };
+                        if tray_toggle_button(ui, fs_label, is_fullscreen, 74.0, &palette)
+                            .on_hover_text("Toggle full screen (F11). OctoKing remembers your choice.")
+                            .clicked()
+                        {
+                            toggle_fullscreen = true;
+                        }
                     });
                 });
             });
@@ -1640,9 +1759,41 @@ impl OctoShell {
             if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
                 win.minimized = true;
             }
+            self.refresh_active_after_hide(id);
         }
         if let Some(id) = focus_id {
             self.focus_window(id);
+            self.credits.open = false;
+        }
+        if let Some(id) = toggle_max_id {
+            if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
+                if win.maximized {
+                    win.maximized = false;
+                    if let Some(rest) = win.restore_rect.take() {
+                        win.rect = rest;
+                    }
+                } else {
+                    win.restore_rect = Some(win.rect);
+                    win.maximized = true;
+                    win.rect = self.last_desktop_rect;
+                }
+            }
+            self.focus_window(id);
+            self.credits.open = false;
+        }
+        if let Some(mod_id) = popout_mod_id {
+            if let Err(err) = spawn_octoking_module(&mod_id, None) {
+                self.push_notification(NotifyLevel::Error, err);
+            }
+        }
+        if let Some(id) = close_win_id {
+            self.request_close_window(id, false);
+        }
+        if toggle_fullscreen {
+            let now = ctx
+                .input(|i| i.viewport().fullscreen)
+                .unwrap_or(self.fullscreen);
+            self.set_fullscreen(ctx, !now);
         }
     }
 
@@ -2300,6 +2451,17 @@ impl eframe::App for OctoShell {
         self.poll_ipc(ctx);
         self.handle_dropped_files(ctx);
 
+        if self.startup_fullscreen_pending {
+            self.startup_fullscreen_pending = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::F11)) {
+            let now = ctx
+                .input(|i| i.viewport().fullscreen)
+                .unwrap_or(self.fullscreen);
+            self.set_fullscreen(ctx, !now);
+        }
+
         // Keep clock reasonably fresh without spinning CPU
         ctx.request_repaint_after(Duration::from_secs(30));
 
@@ -2324,6 +2486,7 @@ impl eframe::App for OctoShell {
                 if bg_resp.drag_started() {
                     self.start_menu_open = false;
                     self.desktop_has_focus = true;
+                    self.active_window_id = None;
                     if let Some(pos) = bg_resp
                         .interact_pointer_pos()
                         .or_else(|| ctx.input(|i| i.pointer.interact_pos()))
@@ -2351,6 +2514,7 @@ impl eframe::App for OctoShell {
                 if bg_resp.clicked() && !bg_resp.dragged() {
                     self.start_menu_open = false;
                     self.desktop_has_focus = true;
+                    self.active_window_id = None;
                     if !ctrl_held {
                         self.selected_desktop_icons.clear();
                     }
@@ -2409,8 +2573,14 @@ impl eframe::App for OctoShell {
                         }
                     }
                     classic_separator(ui);
+                    let mut fs_checked = self.fullscreen;
+                    if ui.checkbox(&mut fs_checked, "Full Screen   F11").changed() {
+                        self.set_fullscreen(ctx, fs_checked);
+                        ui.close_menu();
+                    }
                     if ui.button("Credits & Settings...").clicked() {
                         self.credits.open = true;
+                        self.active_window_id = None;
                         ui.close_menu();
                     }
                 });
@@ -2453,6 +2623,10 @@ impl eframe::App for OctoShell {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = self
+            .service_ctx
+            .settings
+            .set_module_pref("desktop_fullscreen", &self.fullscreen);
         for win in &mut self.windows {
             if let Some(mut module) = win.module.take() {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -2644,6 +2818,18 @@ fn taskbar_icon_button(
     width: f32,
     palette: &RetroPalette,
 ) -> bool {
+    taskbar_icon_button_resp(ui, icons, icon_id, label, active, width, palette).clicked()
+}
+
+fn taskbar_icon_button_resp(
+    ui: &mut Ui,
+    icons: &mut IconCache,
+    icon_id: IconId,
+    label: &str,
+    active: bool,
+    width: f32,
+    palette: &RetroPalette,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let pressed = active || resp.is_pointer_button_down_on();
@@ -2683,7 +2869,64 @@ fn taskbar_icon_button(
             palette.text_primary,
         );
     }
-    resp.clicked()
+    resp
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskbarClick {
+    Focus,
+    Minimize,
+}
+
+/// Windows-style taskbar button behaviour: clicking the active, focused window's button
+/// minimises it; clicking any covered, background, minimised, or unfocused window's button
+/// brings it to the front and activates it.
+fn taskbar_click_action(
+    is_top_visible: bool,
+    is_active_focus: bool,
+    minimized: bool,
+    shell_focused: bool,
+) -> TaskbarClick {
+    if is_top_visible && is_active_focus && !minimized && shell_focused {
+        TaskbarClick::Minimize
+    } else {
+        TaskbarClick::Focus
+    }
+}
+
+/// Small bevelled text toggle used in the taskbar tray.
+fn tray_toggle_button(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    width: f32,
+    palette: &RetroPalette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let bg = if active {
+            palette.pin_active_bg
+        } else if resp.hovered() {
+            palette.panel_bg_alt
+        } else {
+            palette.panel_bg
+        };
+        let fg = if active {
+            palette.pin_active_text
+        } else {
+            palette.text_primary
+        };
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
+        draw_bevel_rect(ui.painter(), rect, !active, palette);
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            egui::TextStyle::Small.resolve(ui.style()),
+            fg,
+        );
+        ui.painter()
+            .galley(rect.center() - galley.size() * 0.5, galley, fg);
+    }
+    resp
 }
 
 fn topmost_window_at(windows: &[(u64, Rect, bool)], pos: Pos2) -> Option<u64> {
@@ -2697,6 +2940,30 @@ fn topmost_window_at(windows: &[(u64, Rect, bool)], pos: Pos2) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskbar_click_activates_unless_window_is_already_active() {
+        // Active, focused top window -> minimise (Windows default)
+        assert_eq!(taskbar_click_action(true, true, false, true), TaskbarClick::Minimize);
+        // Covered window -> bring to front
+        assert_eq!(taskbar_click_action(false, false, false, true), TaskbarClick::Focus);
+        // Behind a pinned window (active_focus=true, not top visible) -> bring to front
+        assert_eq!(taskbar_click_action(false, true, false, true), TaskbarClick::Focus);
+        // Minimised window -> restore + front
+        assert_eq!(taskbar_click_action(true, true, true, true), TaskbarClick::Focus);
+        // Top window but desktop/start/credits has focus -> first click activates, never minimises
+        assert_eq!(taskbar_click_action(true, true, false, false), TaskbarClick::Focus);
+        assert_eq!(taskbar_click_action(true, false, false, true), TaskbarClick::Focus);
+    }
+
+    #[test]
+    fn taskbar_creation_order_stays_stable_when_windows_reorder_for_z_order() {
+        let z_ordered_ids = [3_u64, 1, 2];
+        let mut taskbar_order: Vec<usize> = (0..z_ordered_ids.len()).collect();
+        taskbar_order.sort_by_key(|&i| z_ordered_ids[i]);
+        let labels: Vec<u64> = taskbar_order.into_iter().map(|i| z_ordered_ids[i]).collect();
+        assert_eq!(labels, vec![1, 2, 3]);
+    }
 
     #[test]
     fn marquee_intersection_selects_overlapping_and_preserves_base() {

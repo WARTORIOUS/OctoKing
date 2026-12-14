@@ -22,11 +22,12 @@ members = [
     "crates/octoking-mod-archive",
     "crates/octoking-media",
     "crates/octoking-mod-player",
+    "crates/octoking-mod-programs",
 ]
 resolver = "2"
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 authors = ["David William Beck"]
@@ -60,6 +61,7 @@ octoking-mod-sound = { path = "crates/octoking-mod-sound" }
 octoking-mod-image-viewer = { path = "crates/octoking-mod-image-viewer" }
 octoking-mod-archive = { path = "crates/octoking-mod-archive" }
 octoking-mod-player = { path = "crates/octoking-mod-player" }
+octoking-mod-programs = { path = "crates/octoking-mod-programs" }
 eframe = { workspace = true }
 egui = { workspace = true }
 dirs = { workspace = true }

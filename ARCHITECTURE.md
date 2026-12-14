@@ -23,7 +23,8 @@ octoking/
 │   ├── octoking-mod-sound/         # Waveform player, recorder, SFX DSP, & multi-layer mixer (id: "sound")
 │   ├── octoking-mod-image-viewer/  # Image viewer with slideshow, zoom/pan, crop, & LUT controls (id: "image-viewer")
 │   ├── octoking-mod-archive/       # ZIP archive browser, safe extractor, quick-view, & creator (id: "archive")
-│   └── octoking-mod-player/        # Winamp-inspired music & video player + EQ + playlists (id: "player")
+│   ├── octoking-mod-player/        # Winamp-inspired music & video player + EQ + playlists (id: "player")
+│   └── octoking-mod-programs/      # Get Additional Programs catalogue for PasteKing & SpeakKing (id: "programs")
 ├── assets/icons/                   # Original pixel-art multi-res .ico & .png icons
 ├── licenses/                       # Third-party license notices (LGPLv2.1+ notice & upstream VLC COPYING/AUTHORS)
 └── packaging/

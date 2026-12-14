@@ -26,6 +26,7 @@ pub struct StandaloneShell {
     theme: ThemePreset,
     current_title: String,
     always_on_top: bool,
+    fullscreen: bool,
     credits: CreditsWindowState,
     desktop_shortcuts_checked: bool,
     shortcuts: Option<ShortcutCallbacks>,
@@ -124,6 +125,7 @@ impl StandaloneShell {
             theme,
             current_title: current_title.clone(),
             always_on_top: false,
+            fullscreen: false,
             credits: CreditsWindowState::default(),
             desktop_shortcuts_checked: false,
             shortcuts,
@@ -368,6 +370,30 @@ impl StandaloneShell {
                             };
                             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
                         }
+
+                        let fs_label = if self.fullscreen {
+                            "Exit Full"
+                        } else {
+                            "Full Screen"
+                        };
+                        let fs_colors = if self.fullscreen {
+                            Some((palette.pin_active_bg, palette.pin_active_text))
+                        } else {
+                            None
+                        };
+                        if strip_button(
+                            ui,
+                            None,
+                            fs_label,
+                            self.fullscreen,
+                            fs_colors,
+                            68.0,
+                            &palette,
+                        ) {
+                            let next = !self.fullscreen;
+                            self.fullscreen = next;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(next));
+                        }
                     });
                 });
             });
@@ -392,6 +418,14 @@ impl eframe::App for StandaloneShell {
             if let Some(path) = file.path {
                 self.open_dropped_file(ctx, &path);
             }
+        }
+
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            let now = ctx
+                .input(|i| i.viewport().fullscreen)
+                .unwrap_or(self.fullscreen);
+            self.fullscreen = !now;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
 
         // Bottom 26px utility strip first so CentralPanel receives exact remaining area

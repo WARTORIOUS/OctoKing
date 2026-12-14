@@ -218,6 +218,24 @@ SPRITES: dict[str, list[str]] = {
         "................",
         "................",
     ],
+    "programs": [
+        "......KKKK......",
+        "......KEEK......",
+        "......KEEK......",
+        "...KKKKEEKKKK...",
+        "....KEEEEEEK....",
+        ".....KEEEEK.....",
+        "......KEEK......",
+        ".......KK.......",
+        ".KKKKKKKKKKKKKK.",
+        ".KSSSSSKKSSSSSK.",
+        ".KSSSSSKKSSSSSK.",
+        ".KSSSSSSSSSSSSK.",
+        ".KOOOOOOOOOOOOK.",
+        ".KKKKKKKKKKKKKK.",
+        "................",
+        "................",
+    ],
 }
 
 

@@ -134,6 +134,11 @@ pub struct PlayerModule {
     show_playlist: bool,
     show_video: bool,
     fullscreen: bool,
+    /// True while the video is shown full screen (no player chrome, just the picture).
+    video_fullscreen: bool,
+    fs_restore_window_fs: bool,
+    fs_last_activity: f64,
+    fs_ctx: Option<egui::Context>,
     remaining_time_mode: bool,
     vis_mode: VisualizerMode,
     vis_peaks: [f32; 16],
@@ -179,6 +184,10 @@ impl PlayerModule {
             show_playlist: true,
             show_video: false,
             fullscreen: false,
+            video_fullscreen: false,
+            fs_restore_window_fs: false,
+            fs_last_activity: 0.0,
+            fs_ctx: None,
             remaining_time_mode: false,
             vis_mode: VisualizerMode::Spectrum,
             vis_peaks: [0.0; 16],
@@ -491,7 +500,9 @@ impl PlayerModule {
         }
         let mut open_req = false;
         let mut toggle_play = false;
-        let mut toggle_fs = false;
+        let mut toggle_vfs = false;
+        let mut toggle_window_fs = false;
+        let mut exit_window_fs = false;
 
         ui.ctx().input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND, Key::O) {
@@ -500,8 +511,12 @@ impl PlayerModule {
             if i.consume_key(Modifiers::NONE, Key::Space) {
                 toggle_play = true;
             }
-            if i.consume_key(Modifiers::NONE, Key::F) {
-                toggle_fs = true;
+            if i.consume_key(Modifiers::SHIFT, Key::F) {
+                toggle_window_fs = true;
+            } else if i.consume_key(Modifiers::NONE, Key::F) {
+                toggle_vfs = true;
+            } else if !self.video_fullscreen && self.fullscreen && i.consume_key(Modifiers::NONE, Key::Escape) {
+                exit_window_fs = true;
             }
         });
 
@@ -513,10 +528,19 @@ impl PlayerModule {
         if toggle_play {
             self.toggle_play_pause(ctx);
         }
-        if toggle_fs {
+        if toggle_vfs {
+            let egui_ctx = ui.ctx().clone();
+            self.set_video_fullscreen(!self.video_fullscreen, &egui_ctx);
+        }
+        if toggle_window_fs {
             self.fullscreen = !self.fullscreen;
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        if exit_window_fs {
+            self.fullscreen = false;
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
     }
 
@@ -634,7 +658,12 @@ impl PlayerModule {
                     ui.close_menu();
                     self.save_prefs(ctx);
                 }
-                if ui.button("Toggle Fullscreen   F").clicked() {
+                if ui.button("Video Fullscreen (Video Only)   F").clicked() {
+                    ui.close_menu();
+                    let egui_ctx = ui.ctx().clone();
+                    self.set_video_fullscreen(!self.video_fullscreen, &egui_ctx);
+                }
+                if ui.button("App Window Fullscreen   Shift+F").clicked() {
                     ui.close_menu();
                     self.fullscreen = !self.fullscreen;
                     ui.ctx()
@@ -1037,11 +1066,18 @@ impl PlayerModule {
                     self.show_video = !self.show_video;
                     self.save_prefs(ctx);
                 }
+                if classic_button(ui, "Video FS")
+                    .on_hover_text("Make video full screen (F). Press Esc or double-click video to exit.")
+                    .clicked()
+                {
+                    let egui_ctx = ctx.egui_ctx.clone();
+                    self.set_video_fullscreen(!self.video_fullscreen, &egui_ctx);
+                }
             });
         });
     }
 
-    fn render_video_pane(&mut self, ui: &mut Ui) {
+    fn render_video_pane(&mut self, ui: &mut Ui, ctx: &mut ServiceContext) {
         bevel_frame_sunken(ui, |ui| {
             let h = 210.0_f32.min((ui.available_height() * 0.45).max(120.0));
             let (rect, resp) = ui.allocate_exact_size(
@@ -1074,7 +1110,7 @@ impl PlayerModule {
                     rect.center(),
                     Align2::CENTER_CENTER,
                     if self.backend.as_ref().is_some_and(|b| b.supports_video()) {
-                        "Video Viewport Ready (Play a video or double-click for Fullscreen)"
+                        "Video Viewport Ready (Play a video or double-click for Video Fullscreen)"
                     } else {
                         "Video playback requires libVLC (Built-In Audio Engine active)"
                     },
@@ -1082,12 +1118,284 @@ impl PlayerModule {
                     Color32::from_rgb(160, 160, 160),
                 );
             }
-            if resp.double_clicked() {
-                self.fullscreen = !self.fullscreen;
-                ui.ctx()
-                    .send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+            let pointer_in_pane = ui
+                .ctx()
+                .pointer_hover_pos()
+                .is_some_and(|p| rect.contains(p));
+            let mut enter_fs = resp.double_clicked();
+            if resp.hovered() || pointer_in_pane || self.video_texture.is_none() {
+                let overlay_rect = Rect::from_min_size(
+                    Pos2::new(
+                        (rect.right() - 148.0).max(rect.left() + 4.0),
+                        (rect.bottom() - 28.0).max(rect.top() + 4.0),
+                    ),
+                    Vec2::new(142.0, 22.0),
+                );
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new().max_rect(overlay_rect),
+                    |ui| {
+                        if classic_button(ui, "Video Fullscreen (F)")
+                            .on_hover_text("Expand video cleanly to fill the screen (F)")
+                            .clicked()
+                        {
+                            enter_fs = true;
+                        }
+                    },
+                );
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Video Fullscreen (Video Only)   F").clicked() {
+                    enter_fs = true;
+                    ui.close_menu();
+                }
+                if ui.button("Play / Pause   Space").clicked() {
+                    self.toggle_play_pause(ctx);
+                    ui.close_menu();
+                }
+                ui.menu_button("Aspect Ratio", |ui| {
+                    for ar in AspectRatio::ALL {
+                        if ui.selectable_label(self.aspect == *ar, ar.label()).clicked() {
+                            self.aspect = *ar;
+                            if let Some(b) = self.backend.as_mut() {
+                                b.set_aspect_ratio(*ar);
+                            }
+                            ui.close_menu();
+                        }
+                    }
+                });
+            });
+            if enter_fs {
+                let egui_ctx = ui.ctx().clone();
+                self.set_video_fullscreen(true, &egui_ctx);
             }
         });
+    }
+
+    /// Enter/leave true video full screen: the OS window goes full screen and a black
+    /// foreground layer shows only the picture (plus auto-hiding controls). Leaving restores
+    /// whatever full-screen state the window had before (so Desktop Hub stays as it was).
+    fn set_video_fullscreen(&mut self, on: bool, egui_ctx: &egui::Context) {
+        if on == self.video_fullscreen {
+            return;
+        }
+        if on {
+            self.fs_restore_window_fs = egui_ctx
+                .input(|i| i.viewport().fullscreen)
+                .unwrap_or(self.fullscreen);
+            self.video_fullscreen = true;
+            self.show_video = true;
+            self.fs_ctx = Some(egui_ctx.clone());
+            egui_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+        } else {
+            self.video_fullscreen = false;
+            self.fullscreen = self.fs_restore_window_fs;
+            egui_ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fs_restore_window_fs));
+            self.fs_ctx = None;
+        }
+        self.fs_last_activity = egui_ctx.input(|i| i.time);
+        egui_ctx.request_repaint();
+    }
+
+    fn render_video_fullscreen(&mut self, base_id: Id, ctx: &mut ServiceContext) {
+        if !self.video_fullscreen {
+            return;
+        }
+        let egui_ctx = ctx.egui_ctx.clone();
+        if egui_ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.set_video_fullscreen(false, &egui_ctx);
+            return;
+        }
+
+        let screen = egui_ctx.screen_rect();
+        let now = egui_ctx.input(|i| i.time);
+        if egui_ctx.input(|i| {
+            i.pointer.delta() != Vec2::ZERO || i.pointer.any_down() || i.raw_scroll_delta != Vec2::ZERO
+        }) {
+            self.fs_last_activity = now;
+        }
+        let controls_visible = !self.snapshot.is_playing || now - self.fs_last_activity < 2.5;
+        if controls_visible && self.snapshot.is_playing {
+            egui_ctx.request_repaint_after(Duration::from_millis(250));
+        }
+
+        let dur = self.snapshot.duration_secs.max(0.0);
+        let mut slider_val = if self.seek_dragging {
+            self.seek_preview_secs
+        } else {
+            self.snapshot.position_secs
+        };
+        let title = self
+            .current_index
+            .and_then(|i| self.playlist.get(i))
+            .map(|e| e.title.clone())
+            .unwrap_or_else(|| "OctoKing Media Player".to_string());
+        let mut exit = false;
+
+        egui::Area::new(base_id.with("video_fullscreen"))
+            .order(Order::Foreground)
+            .fixed_pos(screen.min)
+            .constrain(false)
+            .show(&egui_ctx, |ui| {
+                ui.set_clip_rect(screen);
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
+
+                if let Some(tex) = self.video_texture.as_ref() {
+                    let raw_sz = tex.size_vec2();
+                    let img_aspect = self
+                        .aspect
+                        .target_ratio()
+                        .unwrap_or_else(|| (raw_sz.x / raw_sz.y.max(1.0)).max(0.1));
+                    let box_aspect = rect.width() / rect.height().max(1.0);
+                    let fit = if box_aspect > img_aspect {
+                        Vec2::new(rect.height() * img_aspect, rect.height())
+                    } else {
+                        Vec2::new(rect.width(), rect.width() / img_aspect)
+                    };
+                    ui.painter().image(
+                        tex.id(),
+                        Rect::from_center_size(rect.center(), fit),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                } else {
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "No video to show (play a video file, or press Esc to exit)",
+                        FontId::proportional(16.0),
+                        Color32::from_rgb(170, 170, 170),
+                    );
+                }
+
+                let bar = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.bottom() - 82.0),
+                    rect.right_bottom(),
+                );
+                let over_hud = controls_visible
+                    && resp
+                        .interact_pointer_pos()
+                        .or_else(|| ui.input(|i| i.pointer.interact_pos()))
+                        .is_some_and(|p| bar.contains(p));
+                if resp.double_clicked() && !over_hud {
+                    exit = true;
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("Exit Video Fullscreen   Esc").clicked() {
+                        exit = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("Play / Pause   Space").clicked() {
+                        self.toggle_play_pause(ctx);
+                        ui.close_menu();
+                    }
+                    ui.menu_button("Aspect Ratio", |ui| {
+                        for ar in AspectRatio::ALL {
+                            if ui.selectable_label(self.aspect == *ar, ar.label()).clicked() {
+                                self.aspect = *ar;
+                                if let Some(b) = self.backend.as_mut() {
+                                    b.set_aspect_ratio(*ar);
+                                }
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                });
+                if !controls_visible {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+                    return;
+                }
+
+                ui.painter().text(
+                    rect.left_top() + Vec2::new(16.0, 12.0),
+                    Align2::LEFT_TOP,
+                    &title,
+                    FontId::proportional(15.0),
+                    Color32::WHITE,
+                );
+
+                ui.painter()
+                    .rect_filled(bar, CornerRadius::ZERO, Color32::from_black_alpha(205));
+                let inner = bar.shrink2(Vec2::new(16.0, 8.0));
+                ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(Layout::top_down(Align::LEFT)),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            let pos_txt = format_mm_ss(slider_val);
+                            ui.label(RichText::new(pos_txt).monospace().color(Color32::WHITE));
+                            ui.spacing_mut().slider_width = (inner.width() - 130.0).max(100.0);
+                            let resp = ui.add_enabled(
+                                dur > 0.01,
+                                Slider::new(&mut slider_val, 0.0..=dur.max(1.0)).show_value(false),
+                            );
+                            if resp.dragged() {
+                                self.seek_dragging = true;
+                                self.seek_preview_secs = slider_val;
+                            }
+                            if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                                self.seek_dragging = false;
+                                if let Some(b) = self.backend.as_mut() {
+                                    let _ = b.seek_secs(slider_val);
+                                }
+                            }
+                            ui.label(RichText::new(format_mm_ss(dur)).monospace().color(Color32::WHITE));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if classic_button(ui, "|<").on_hover_text("Previous").clicked() {
+                                self.step_prev(ctx);
+                            }
+                            let play_lbl = if self.snapshot.is_playing { "||" } else { ">" };
+                            if classic_button(ui, play_lbl).on_hover_text("Play / Pause (Space)").clicked() {
+                                self.toggle_play_pause(ctx);
+                            }
+                            if classic_button(ui, ">|").on_hover_text("Next").clicked() {
+                                self.step_next(true, ctx);
+                            }
+                            ui.label(RichText::new("Vol").color(Color32::WHITE));
+                            ui.spacing_mut().slider_width = 110.0;
+                            let mut vol_pct = (self.volume * 100.0).round();
+                            if ui.add(Slider::new(&mut vol_pct, 0.0..=150.0).suffix("%")).changed() {
+                                self.volume = (vol_pct / 100.0).clamp(0.0, 1.5);
+                                if let Some(b) = self.backend.as_mut() {
+                                    b.set_volume(self.volume);
+                                }
+                            }
+                            if classic_toggle_button(ui, "Mute", self.muted).clicked() {
+                                self.muted = !self.muted;
+                                if let Some(b) = self.backend.as_mut() {
+                                    b.set_muted(self.muted);
+                                }
+                            }
+                            let ar_label = format!("Aspect: {}", self.aspect.label());
+                            if classic_button(ui, &ar_label)
+                                .on_hover_text("Cycle video aspect ratio")
+                                .clicked()
+                            {
+                                let idx = AspectRatio::ALL
+                                    .iter()
+                                    .position(|a| *a == self.aspect)
+                                    .unwrap_or(0);
+                                let next_ar = AspectRatio::ALL[(idx + 1) % AspectRatio::ALL.len()];
+                                self.aspect = next_ar;
+                                if let Some(b) = self.backend.as_mut() {
+                                    b.set_aspect_ratio(next_ar);
+                                }
+                            }
+                            if classic_button(ui, "Exit Full Screen (Esc)").clicked() {
+                                exit = true;
+                            }
+                        });
+                    },
+                );
+            });
+
+        if exit {
+            self.set_video_fullscreen(false, &egui_ctx);
+        }
     }
 
     fn render_eq_pane(&mut self, ui: &mut Ui, ctx: &mut ServiceContext) {
@@ -1389,13 +1697,19 @@ impl PlayerModule {
                             .selected_text(self.convert.format.label())
                             .show_ui(ui, |ui| {
                                 for fmt in ConvertFormat::ALL {
-                                    if ui.selectable_value(&mut self.convert.format, *fmt, fmt.label()).changed() {
-                                        if !self.convert.output_path.is_empty() {
-                                            let out_p = Path::new(&self.convert.output_path)
-                                                .with_extension(fmt.ext());
-                                            self.convert.output_path =
-                                                out_p.to_string_lossy().into_owned();
-                                        }
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.convert.format,
+                                            *fmt,
+                                            fmt.label(),
+                                        )
+                                        .changed()
+                                        && !self.convert.output_path.is_empty()
+                                    {
+                                        let out_p = Path::new(&self.convert.output_path)
+                                            .with_extension(fmt.ext());
+                                        self.convert.output_path =
+                                            out_p.to_string_lossy().into_owned();
                                     }
                                 }
                             });
@@ -1539,7 +1853,7 @@ impl OctoModule for PlayerModule {
 
         if self.show_video {
             ui.add_space(3.0);
-            self.render_video_pane(ui);
+            self.render_video_pane(ui, ctx);
         }
 
         if self.show_eq {
@@ -1579,9 +1893,17 @@ impl OctoModule for PlayerModule {
         });
 
         self.render_dialogs(&ctx.egui_ctx.clone(), base_id, ctx);
+        self.render_video_fullscreen(base_id, ctx);
     }
 
     fn on_shutdown(&mut self) {
+        if self.video_fullscreen {
+            // Closing the player while its video is full screen must hand the window back.
+            if let Some(c) = self.fs_ctx.take() {
+                c.send_viewport_cmd(ViewportCommand::Fullscreen(self.fs_restore_window_fs));
+            }
+            self.video_fullscreen = false;
+        }
         if let Some(mut b) = self.backend.take() {
             b.shutdown();
         }
@@ -1654,9 +1976,40 @@ mod tests {
         assert_eq!(format_mm_ss(125.9), "02:05");
         assert_eq!(format_mm_ss(3661.0), "01:01:01");
 
-        let mut eq = EqSettings::default();
-        eq.bands_db = EqPreset::Rock.bands_db();
+        let eq = EqSettings {
+            bands_db: EqPreset::Rock.bands_db(),
+            ..Default::default()
+        };
         assert!(eq.bands_db[0] > 4.0);
         assert!(eq.bands_db[3] < -2.0);
+    }
+
+    #[test]
+    fn video_fullscreen_toggles_and_restores_window_fullscreen_state() {
+        let mut p = PlayerModule::new();
+        let egui_ctx = egui::Context::default();
+        assert!(!p.video_fullscreen);
+        assert!(!p.show_video);
+
+        // Entering from windowed mode: shows video pane and remembers restore=false
+        p.set_video_fullscreen(true, &egui_ctx);
+        assert!(p.video_fullscreen);
+        assert!(p.show_video);
+        assert!(!p.fs_restore_window_fs);
+
+        // Exiting returns to windowed state
+        p.set_video_fullscreen(false, &egui_ctx);
+        assert!(!p.video_fullscreen);
+        assert!(!p.fullscreen);
+
+        // Entering while program window is already fullscreen: remembers restore=true
+        p.fullscreen = true;
+        p.set_video_fullscreen(true, &egui_ctx);
+        assert!(p.video_fullscreen);
+        assert!(p.fs_restore_window_fs);
+
+        p.set_video_fullscreen(false, &egui_ctx);
+        assert!(!p.video_fullscreen);
+        assert!(p.fullscreen);
     }
 }
