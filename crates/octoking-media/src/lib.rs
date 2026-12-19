@@ -1,3 +1,4 @@
+pub mod analyzer;
 pub mod backend;
 pub mod license;
 pub mod native_backend;
@@ -5,6 +6,10 @@ pub mod playlist;
 pub mod transcode;
 pub mod vlc_backend;
 
+pub use analyzer::{
+    analyze_mono_window, band_center_frequencies, spawn_track_analysis, AnalysisStatus,
+    AudioVisFrame, PrecomputedTrackAnalysis, ANALYSIS_FPS, SPECTRUM_BANDS, WAVEFORM_SAMPLES,
+};
 pub use backend::{
     AspectRatio, BackendPreference, EqPreset, EqSettings, MediaBackend, MediaMetaInfo,
     PlaybackSnapshot, TrackInfo, VideoFrame, EQ_FREQS,

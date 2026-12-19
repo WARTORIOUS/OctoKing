@@ -8,14 +8,20 @@ use octoking_core::{
 };
 use octoking_mod_archive::ArchiveModule;
 use octoking_mod_calc::CalcModule;
+use octoking_mod_chess::ChessModule;
 use octoking_mod_explorer::ExplorerModule;
 use octoking_mod_image_viewer::ImageViewerModule;
+use octoking_mod_minesweeper::MinesweeperModule;
 use octoking_mod_notepad::NotepadModule;
 use octoking_mod_paint::PaintModule;
 use octoking_mod_player::PlayerModule;
 use octoking_mod_programs::ProgramsModule;
+use octoking_mod_puzzles::PuzzlesModule;
+use octoking_mod_reader::ReaderModule;
 use octoking_mod_search::SearchModule;
+use octoking_mod_solitaire::SolitaireModule;
 use octoking_mod_sound::SoundModule;
+use octoking_mod_sudoku::SudokuModule;
 use octoking_ui::{OctoShell, ShortcutCallbacks, StandaloneShell};
 
 fn module_icon_bytes(module_id: &str) -> &'static [u8] {
@@ -30,6 +36,12 @@ fn module_icon_bytes(module_id: &str) -> &'static [u8] {
         "archive" => include_bytes!("../assets/icons/archive_64.png"),
         "player" => include_bytes!("../assets/icons/player_64.png"),
         "programs" => include_bytes!("../assets/icons/programs_64.png"),
+        "minesweeper" => include_bytes!("../assets/icons/minesweeper_64.png"),
+        "solitaire" => include_bytes!("../assets/icons/solitaire_64.png"),
+        "sudoku" => include_bytes!("../assets/icons/sudoku_64.png"),
+        "puzzles" => include_bytes!("../assets/icons/puzzles_64.png"),
+        "chess" => include_bytes!("../assets/icons/chess_64.png"),
+        "reader" => include_bytes!("../assets/icons/reader_64.png"),
         _ => include_bytes!("../assets/icons/octoking_64.png"),
     }
 }
@@ -170,6 +182,84 @@ fn build_registry() -> ModuleRegistry {
             supported_extensions: &["zip"],
         },
         || Box::new(ArchiveModule::new()),
+    );
+
+    registry.register(
+        ModuleMeta {
+            id: "minesweeper",
+            name: "OctoKing Minesweeper",
+            description: "Classic mine-sweeping logic game with custom boards and best times.",
+            category: ModuleCategory::Games,
+            icon: IconId::Minesweeper,
+            default_size: [520.0, 560.0],
+            supported_extensions: &[],
+        },
+        || Box::new(MinesweeperModule::new()),
+    );
+
+    registry.register(
+        ModuleMeta {
+            id: "solitaire",
+            name: "OctoKing Solitaire",
+            description: "Classic card solitaire with Draw 1/3, undo, hints, and stats.",
+            category: ModuleCategory::Games,
+            icon: IconId::Solitaire,
+            default_size: [860.0, 640.0],
+            supported_extensions: &[],
+        },
+        || Box::new(SolitaireModule::new()),
+    );
+
+    registry.register(
+        ModuleMeta {
+            id: "sudoku",
+            name: "OctoKing Sudoku",
+            description: "Classic 9x9 number puzzle with pencil marks, hints, and daily challenges.",
+            category: ModuleCategory::Games,
+            icon: IconId::Sudoku,
+            default_size: [620.0, 680.0],
+            supported_extensions: &[],
+        },
+        || Box::new(SudokuModule::new()),
+    );
+
+    registry.register(
+        ModuleMeta {
+            id: "puzzles",
+            name: "Tim's Puzzle Box",
+            description: "Collection of classic brainteasers, riddles, nonograms, and code puzzles.",
+            category: ModuleCategory::Games,
+            icon: IconId::Puzzles,
+            default_size: [780.0, 640.0],
+            supported_extensions: &[],
+        },
+        || Box::new(PuzzlesModule::new()),
+    );
+
+    registry.register(
+        ModuleMeta {
+            id: "chess",
+            name: "OctoKing Chess",
+            description: "Classic '98 chess powered by cozy-chess with 5 difficulties vs the Purple Octopus.",
+            category: ModuleCategory::Games,
+            icon: IconId::Chess,
+            default_size: [920.0, 660.0],
+            supported_extensions: &[],
+        },
+        || Box::new(ChessModule::new()),
+    );
+
+    registry.register(
+        ModuleMeta {
+            id: "reader",
+            name: "OctoKing Reader",
+            description: "Classic rich-text ebook & document reader with The Book of Jules built in.",
+            category: ModuleCategory::Documents,
+            icon: IconId::Reader,
+            default_size: [940.0, 680.0],
+            supported_extensions: &["epub", "rtf", "markdown", "html", "htm"],
+        },
+        || Box::new(ReaderModule::new()),
     );
 
     registry

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use libloading::Library;
 
+use crate::analyzer::{spawn_track_analysis, AudioVisFrame, PrecomputedTrackAnalysis};
 use crate::backend::{
     AspectRatio, EqSettings, MediaBackend, MediaMetaInfo, PlaybackSnapshot, TrackInfo, VideoFrame,
 };
@@ -32,7 +33,9 @@ type FnPlayerGetTime = unsafe extern "C" fn(*mut c_void) -> i64;
 type FnPlayerSetTime = unsafe extern "C" fn(*mut c_void, i64);
 type FnPlayerSetRate = unsafe extern "C" fn(*mut c_void, f32) -> c_int;
 type FnAudioSetVol = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type FnAudioGetVol = unsafe extern "C" fn(*mut c_void) -> c_int;
 type FnAudioSetMute = unsafe extern "C" fn(*mut c_void, c_int);
+type FnAudioGetMute = unsafe extern "C" fn(*mut c_void) -> c_int;
 type FnTrackDesc = unsafe extern "C" fn(*mut c_void) -> *mut LibVlcTrackDescription;
 type FnTrackGet = unsafe extern "C" fn(*mut c_void) -> c_int;
 type FnTrackSet = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
@@ -96,7 +99,9 @@ pub(crate) struct VlcApi {
     pub(crate) player_get_length: FnPlayerGetTime,
     pub(crate) player_set_rate: FnPlayerSetRate,
     pub(crate) audio_set_volume: FnAudioSetVol,
+    pub(crate) audio_get_volume: Option<FnAudioGetVol>,
     pub(crate) audio_set_mute: FnAudioSetMute,
+    pub(crate) audio_get_mute: Option<FnAudioGetMute>,
     pub(crate) audio_get_track_description: Option<FnTrackDesc>,
     pub(crate) audio_get_track: Option<FnTrackGet>,
     pub(crate) audio_set_track: Option<FnTrackSet>,
@@ -234,7 +239,9 @@ impl VlcApi {
                 player_get_length: req_sym(&lib, b"libvlc_media_player_get_length\0")?,
                 player_set_rate: req_sym(&lib, b"libvlc_media_player_set_rate\0")?,
                 audio_set_volume: req_sym(&lib, b"libvlc_audio_set_volume\0")?,
+                audio_get_volume: opt_sym(&lib, b"libvlc_audio_get_volume\0"),
                 audio_set_mute: req_sym(&lib, b"libvlc_audio_set_mute\0")?,
+                audio_get_mute: opt_sym(&lib, b"libvlc_audio_get_mute\0"),
                 audio_get_track_description: opt_sym(&lib, b"libvlc_audio_get_track_description\0"),
                 audio_get_track: opt_sym(&lib, b"libvlc_audio_get_track\0"),
                 audio_set_track: opt_sym(&lib, b"libvlc_audio_set_track\0"),
@@ -385,6 +392,31 @@ mod safe_vbuf {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolumeSyncAction {
+    NotReady,
+    NeedsApply,
+    Synced,
+}
+
+fn evaluate_volume_sync(
+    actual_vol: i32,
+    desired_vol: i32,
+    actual_mute: Option<i32>,
+    desired_mute: bool,
+) -> VolumeSyncAction {
+    if actual_vol < 0 {
+        return VolumeSyncAction::NotReady;
+    }
+    if (actual_vol - desired_vol).abs() > 1 {
+        return VolumeSyncAction::NeedsApply;
+    }
+    if actual_mute.is_some_and(|m| m >= 0 && (m != 0) != desired_mute) {
+        return VolumeSyncAction::NeedsApply;
+    }
+    VolumeSyncAction::Synced
+}
+
 /// Lazy dynamic VideoLAN libVLC playback backend.
 pub struct LibVlcBackend {
     api: VlcApi,
@@ -399,7 +431,12 @@ pub struct LibVlcBackend {
     volume: f32,
     muted: bool,
     rate: f32,
+    volume_sync_needed: bool,
+    volume_sync_ticks: u8,
     spectrum_cache: [f32; 16],
+    waveform_cache: [f32; 64],
+    band_energy_cache: (f32, f32, f32),
+    analysis: Option<PrecomputedTrackAnalysis>,
     meta_refreshed: bool,
 }
 
@@ -457,7 +494,12 @@ impl LibVlcBackend {
             volume: 1.0,
             muted: false,
             rate: 1.0,
+            volume_sync_needed: true,
+            volume_sync_ticks: 20,
             spectrum_cache: [0.0; 16],
+            waveform_cache: [0.0; 64],
+            band_energy_cache: (0.0, 0.0, 0.0),
+            analysis: None,
             meta_refreshed: false,
         })
     }
@@ -512,6 +554,11 @@ impl LibVlcBackend {
         out
     }
 
+    fn arm_volume_sync(&mut self) {
+        self.volume_sync_needed = true;
+        self.volume_sync_ticks = 20;
+    }
+
     fn apply_volume_and_mute(&self) {
         if self.player.is_null() {
             return;
@@ -520,6 +567,42 @@ impl LibVlcBackend {
         unsafe {
             (self.api.audio_set_volume)(self.player, vol_pct);
             (self.api.audio_set_mute)(self.player, if self.muted { 1 } else { 0 });
+        }
+    }
+
+    fn sync_volume_if_needed(&mut self, st: c_int) {
+        if self.player.is_null() || (st != 2 && st != 3) {
+            return;
+        }
+        let desired_pct = (self.volume * 100.0).round().clamp(0.0, 150.0) as c_int;
+        if let Some(get_vol) = self.api.audio_get_volume {
+            let actual_vol = unsafe { get_vol(self.player) };
+            let actual_mute = self.api.audio_get_mute.map(|f| unsafe { f(self.player) });
+            match evaluate_volume_sync(actual_vol, desired_pct, actual_mute, self.muted) {
+                VolumeSyncAction::NotReady => {
+                    self.volume_sync_needed = true;
+                    if st == 3 {
+                        self.apply_volume_and_mute();
+                    }
+                }
+                VolumeSyncAction::NeedsApply => {
+                    self.apply_volume_and_mute();
+                    self.volume_sync_needed = true;
+                    self.volume_sync_ticks = self.volume_sync_ticks.max(5);
+                }
+                VolumeSyncAction::Synced => {
+                    self.volume_sync_ticks = self.volume_sync_ticks.saturating_sub(1);
+                    if self.volume_sync_ticks == 0 {
+                        self.volume_sync_needed = false;
+                    }
+                }
+            }
+        } else if self.volume_sync_needed && st == 3 {
+            self.apply_volume_and_mute();
+            self.volume_sync_ticks = self.volume_sync_ticks.saturating_sub(1);
+            if self.volume_sync_ticks == 0 {
+                self.volume_sync_needed = false;
+            }
         }
     }
 
@@ -568,13 +651,56 @@ impl LibVlcBackend {
         self.meta_refreshed = true;
     }
 
+    fn cancel_analysis(&mut self) {
+        if let Some(job) = self.analysis.take() {
+            job.cancel();
+        }
+    }
+
+    fn clear_vis_cache(&mut self) {
+        self.spectrum_cache = [0.0; 16];
+        self.waveform_cache = [0.0; 64];
+        self.band_energy_cache = (0.0, 0.0, 0.0);
+    }
+
     fn update_visualizer(&mut self, playing: bool, pos_secs: f64) {
         if !playing {
             for s in &mut self.spectrum_cache {
                 *s *= 0.72;
+                if *s < 1e-4 {
+                    *s = 0.0;
+                }
             }
+            for w in &mut self.waveform_cache {
+                *w *= 0.65;
+                if w.abs() < 1e-4 {
+                    *w = 0.0;
+                }
+            }
+            let (b, m, t) = self.band_energy_cache;
+            let snap = |v: f32| if v < 1e-4 { 0.0 } else { v };
+            self.band_energy_cache = (snap(b * 0.72), snap(m * 0.72), snap(t * 0.72));
             return;
         }
+
+        if let Some(vis) = self.analysis.as_ref().and_then(|a| a.sample_at(pos_secs)) {
+            let gain = if self.muted {
+                0.0
+            } else {
+                self.volume.clamp(0.0, 1.5)
+            };
+            for (slot, &target) in self.spectrum_cache.iter_mut().zip(vis.spectrum.iter()) {
+                let scaled = (target * gain).clamp(0.0, 1.0);
+                *slot = *slot * 0.25 + scaled * 0.75;
+            }
+            for (slot, &sample) in self.waveform_cache.iter_mut().zip(vis.waveform.iter()) {
+                *slot = (sample * gain).clamp(-1.0, 1.0);
+            }
+            self.band_energy_cache = AudioVisFrame::energies_from_spectrum(&self.spectrum_cache);
+            return;
+        }
+
+        // Smooth fallback while decoding in the background, or for streams/unsupported containers.
         let level = if self.muted {
             0.05
         } else {
@@ -587,6 +713,14 @@ impl LibVlcBackend {
             let target = (envelope as f32 * level * rolloff).clamp(0.06, 1.0);
             *slot = *slot * 0.4 + target * 0.6;
         }
+        let wf_amp = (level * 0.35).clamp(0.0, 0.75);
+        for (i, slot) in self.waveform_cache.iter_mut().enumerate() {
+            let t = i as f64 / 64.0;
+            let val = (t * std::f64::consts::TAU * 2.0 + pos_secs * 9.0).sin() * 0.6
+                + (t * std::f64::consts::TAU * 5.0 - pos_secs * 13.0).cos() * 0.4;
+            *slot = (val as f32 * wf_amp).clamp(-1.0, 1.0);
+        }
+        self.band_energy_cache = AudioVisFrame::energies_from_spectrum(&self.spectrum_cache);
     }
 }
 
@@ -631,6 +765,8 @@ impl MediaBackend for LibVlcBackend {
         };
         self.meta_refreshed = false;
         self.refresh_metadata_if_needed();
+        self.analysis = Some(spawn_track_analysis(path.to_path_buf()));
+        self.arm_volume_sync();
         self.play()
     }
 
@@ -654,6 +790,7 @@ impl MediaBackend for LibVlcBackend {
             ..Default::default()
         };
         self.meta_refreshed = false;
+        self.arm_volume_sync();
         self.play()
     }
 
@@ -665,6 +802,7 @@ impl MediaBackend for LibVlcBackend {
         if rc != 0 {
             return Err("libVLC failed to start playback".to_string());
         }
+        self.arm_volume_sync();
         self.apply_volume_and_mute();
         let _ = unsafe { (self.api.player_set_rate)(self.player, self.rate) };
         Ok(())
@@ -679,10 +817,11 @@ impl MediaBackend for LibVlcBackend {
     }
 
     fn stop(&mut self) {
+        self.cancel_analysis();
         if !self.player.is_null() {
             unsafe { (self.api.player_stop)(self.player) };
         }
-        self.spectrum_cache = [0.0; 16];
+        self.clear_vis_cache();
     }
 
     fn seek_secs(&mut self, secs: f64) -> Result<(), String> {
@@ -696,11 +835,13 @@ impl MediaBackend for LibVlcBackend {
 
     fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.5);
+        self.arm_volume_sync();
         self.apply_volume_and_mute();
     }
 
     fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
+        self.arm_volume_sync();
         self.apply_volume_and_mute();
     }
 
@@ -718,6 +859,9 @@ impl MediaBackend for LibVlcBackend {
         }
         // libvlc_state_t: 0 NothingSpecial, 1 Opening, 2 Buffering, 3 Playing, 4 Paused, 5 Stopped, 6 Ended, 7 Error
         let st = unsafe { (self.api.player_get_state)(self.player) };
+        if st == 2 || st == 3 {
+            self.sync_volume_if_needed(st);
+        }
         let time_ms = unsafe { (self.api.player_get_time)(self.player) }.max(0);
         let len_ms = unsafe { (self.api.player_get_length)(self.player) }.max(0);
         let pos_secs = time_ms as f64 / 1000.0;
@@ -766,6 +910,8 @@ impl MediaBackend for LibVlcBackend {
         if unsafe { set_fn(self.player, track_id) } != 0 {
             return Err("Could not switch audio track".to_string());
         }
+        self.arm_volume_sync();
+        self.apply_volume_and_mute();
         Ok(())
     }
 
@@ -853,6 +999,14 @@ impl MediaBackend for LibVlcBackend {
         self.spectrum_cache
     }
 
+    fn waveform_samples(&self) -> [f32; 64] {
+        self.waveform_cache
+    }
+
+    fn band_energies(&self) -> (f32, f32, f32) {
+        self.band_energy_cache
+    }
+
     fn shutdown(&mut self) {
         self.stop();
         if !self.player.is_null() {
@@ -898,5 +1052,62 @@ fn path_to_file_uri(path: &Path) -> String {
         format!("file://{clean}")
     } else {
         format!("file:///{clean}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{evaluate_volume_sync, VolumeSyncAction};
+
+    #[test]
+    fn evaluate_volume_sync_detects_not_ready() {
+        assert_eq!(
+            evaluate_volume_sync(-1, 150, None, false),
+            VolumeSyncAction::NotReady
+        );
+        assert_eq!(
+            evaluate_volume_sync(-1, 100, Some(0), false),
+            VolumeSyncAction::NotReady
+        );
+    }
+
+    #[test]
+    fn evaluate_volume_sync_detects_volume_and_mute_mismatch() {
+        assert_eq!(
+            evaluate_volume_sync(100, 150, Some(0), false),
+            VolumeSyncAction::NeedsApply
+        );
+        assert_eq!(
+            evaluate_volume_sync(150, 40, Some(0), false),
+            VolumeSyncAction::NeedsApply
+        );
+        assert_eq!(
+            evaluate_volume_sync(150, 150, Some(0), true),
+            VolumeSyncAction::NeedsApply
+        );
+        assert_eq!(
+            evaluate_volume_sync(150, 150, Some(1), false),
+            VolumeSyncAction::NeedsApply
+        );
+    }
+
+    #[test]
+    fn evaluate_volume_sync_accepts_synced_state() {
+        assert_eq!(
+            evaluate_volume_sync(150, 150, Some(0), false),
+            VolumeSyncAction::Synced
+        );
+        assert_eq!(
+            evaluate_volume_sync(149, 150, Some(0), false),
+            VolumeSyncAction::Synced
+        );
+        assert_eq!(
+            evaluate_volume_sync(150, 150, Some(1), true),
+            VolumeSyncAction::Synced
+        );
+        assert_eq!(
+            evaluate_volume_sync(150, 150, None, false),
+            VolumeSyncAction::Synced
+        );
     }
 }

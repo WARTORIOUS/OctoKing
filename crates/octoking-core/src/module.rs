@@ -13,6 +13,7 @@ pub enum ModuleCategory {
     AudioVideo,
     Development,
     Internet,
+    Games,
 }
 
 impl ModuleCategory {
@@ -26,6 +27,7 @@ impl ModuleCategory {
             Self::AudioVideo => "Audio & Video",
             Self::Development => "Development",
             Self::Internet => "Internet",
+            Self::Games => "Games",
         }
     }
 
@@ -38,6 +40,7 @@ impl ModuleCategory {
         Self::AudioVideo,
         Self::Development,
         Self::Internet,
+        Self::Games,
     ];
 }
 
@@ -54,6 +57,12 @@ pub enum IconId {
     Archive,
     Player,
     Programs,
+    Minesweeper,
+    Solitaire,
+    Sudoku,
+    Puzzles,
+    Chess,
+    Reader,
     Credits,
     Folder,
     File,
@@ -220,6 +229,22 @@ fn normalize_id_alias(id: &str) -> &str {
         || id.eq_ignore_ascii_case("speakking")
     {
         "programs"
+    } else if id.eq_ignore_ascii_case("mines") || id.eq_ignore_ascii_case("sweeper") {
+        "minesweeper"
+    } else if id.eq_ignore_ascii_case("klondike") || id.eq_ignore_ascii_case("cards") {
+        "solitaire"
+    } else if id.eq_ignore_ascii_case("suduku") {
+        "sudoku"
+    } else if id.eq_ignore_ascii_case("tim")
+        || id.eq_ignore_ascii_case("tims-puzzles")
+        || id.eq_ignore_ascii_case("riddles")
+        || id.eq_ignore_ascii_case("nonogram")
+        || id.eq_ignore_ascii_case("picross")
+        || id.eq_ignore_ascii_case("mastermind")
+    {
+        "puzzles"
+    } else if id.eq_ignore_ascii_case("octochess") || id.eq_ignore_ascii_case("king-chess") {
+        "chess"
     } else {
         id
     }

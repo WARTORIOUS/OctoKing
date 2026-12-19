@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -88,6 +88,11 @@ enum PendingDesktopDialog {
     LinkFolder,
 }
 
+const WIN_MIN_W: f32 = 240.0;
+const WIN_MIN_H: f32 = 160.0;
+const WIN_VISIBLE_HANDLE_W: f32 = 80.0;
+const WIN_VISIBLE_HANDLE_H: f32 = 32.0;
+
 struct WindowInstance {
     id: u64,
     module_id: String,
@@ -97,7 +102,6 @@ struct WindowInstance {
     restore_rect: Option<Rect>,
     minimized: bool,
     maximized: bool,
-    pinned_internal: bool,
     module: Option<Box<dyn OctoModule>>,
     crashed: Option<String>,
 }
@@ -155,6 +159,102 @@ pub fn snap_position_to_grid(pos: [f32; 2], max_rel_x: f32, max_rel_y: f32) -> [
     ]
 }
 
+fn desktop_icon_max_rows(desktop_height: f32) -> usize {
+    let usable = desktop_height - ICON_PAD_Y * 2.0 - ICON_CELL_H;
+    if usable < 0.0 {
+        1
+    } else {
+        (usable / ICON_STEP_Y).floor() as usize + 1
+    }
+}
+
+fn clamp_window_rect(rect: Rect, desktop_rect: Rect) -> Rect {
+    let max_w = desktop_rect.width().max(WIN_MIN_W);
+    let max_h = desktop_rect.height().max(WIN_MIN_H);
+    let w = rect.width().clamp(WIN_MIN_W, max_w);
+    let h = rect.height().clamp(WIN_MIN_H, max_h);
+    let min_x = desktop_rect.left();
+    let max_x = (desktop_rect.right() - WIN_VISIBLE_HANDLE_W.min(w)).max(min_x);
+    let min_y = desktop_rect.top();
+    let max_y = (desktop_rect.bottom() - WIN_VISIBLE_HANDLE_H.min(h)).max(min_y);
+    let x = rect.left().clamp(min_x, max_x);
+    let y = rect.top().clamp(min_y, max_y);
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+}
+
+fn compute_cascade_rects(count: usize, desktop_rect: Rect) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let step = 28.0;
+    let pad = 16.0;
+    let avail_w = (desktop_rect.width() - pad * 2.0).max(WIN_MIN_W);
+    let avail_h = (desktop_rect.height() - pad * 2.0).max(WIN_MIN_H);
+    let win_w = (desktop_rect.width() * 0.68).clamp(WIN_MIN_W, avail_w);
+    let win_h = (desktop_rect.height() * 0.68).clamp(WIN_MIN_H, avail_h);
+    let max_steps_x = ((desktop_rect.width() - pad - win_w) / step).floor().max(0.0) as usize;
+    let max_steps_y = ((desktop_rect.height() - pad - win_h) / step).floor().max(0.0) as usize;
+    let wrap = max_steps_x.min(max_steps_y) + 1;
+    (0..count)
+        .map(|i| {
+            let s = (i % wrap) as f32;
+            let raw = Rect::from_min_size(
+                Pos2::new(
+                    desktop_rect.left() + pad + s * step,
+                    desktop_rect.top() + pad + s * step,
+                ),
+                Vec2::new(win_w, win_h),
+            );
+            clamp_window_rect(raw, desktop_rect)
+        })
+        .collect()
+}
+
+fn compute_tile_rects(count: usize, desktop_rect: Rect) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let cols = (count as f32).sqrt().ceil() as usize;
+    let rows = count.div_ceil(cols);
+    let cell_w = desktop_rect.width() / cols as f32;
+    let cell_h = desktop_rect.height() / rows as f32;
+    (0..count)
+        .map(|i| {
+            let r = i / cols;
+            let c = i % cols;
+            let is_last_in_last_row = r == rows - 1 && i == count - 1;
+            let x0 = desktop_rect.left() + c as f32 * cell_w;
+            let x1 = if is_last_in_last_row {
+                desktop_rect.right()
+            } else {
+                desktop_rect.left() + (c + 1) as f32 * cell_w
+            };
+            let y0 = desktop_rect.top() + r as f32 * cell_h;
+            let y1 = if r == rows - 1 {
+                desktop_rect.bottom()
+            } else {
+                desktop_rect.top() + (r + 1) as f32 * cell_h
+            };
+            Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1))
+        })
+        .collect()
+}
+
+fn next_cycle_window_id(sorted_ids: &[u64], active_id: Option<u64>, reverse: bool) -> Option<u64> {
+    if sorted_ids.is_empty() {
+        return None;
+    }
+    let len = sorted_ids.len();
+    let idx = active_id.and_then(|id| sorted_ids.iter().position(|&w| w == id));
+    let next_idx = match (idx, reverse) {
+        (Some(i), false) => (i + 1) % len,
+        (Some(i), true) => (i + len - 1) % len,
+        (None, false) => 0,
+        (None, true) => len - 1,
+    };
+    Some(sorted_ids[next_idx])
+}
+
 pub struct OctoShell {
     registry: ModuleRegistry,
     service_ctx: ServiceContext,
@@ -166,6 +266,7 @@ pub struct OctoShell {
     theme: ThemePreset,
     start_menu_open: bool,
     start_menu_size: [f32; 2],
+    start_button_rect: Option<Rect>,
     launcher_search: String,
     selected_category: Option<ModuleCategory>,
     credits: CreditsWindowState,
@@ -191,7 +292,7 @@ pub struct OctoShell {
     cascade_offset: usize,
     pending_open_requests: Vec<(String, Option<PathBuf>, bool)>,
     last_desktop_rect: Rect,
-    z_order_dirty: bool,
+    pending_move_to_top: VecDeque<u64>,
     /// Desktop Hub is shown full screen (persisted as `desktop_fullscreen`).
     fullscreen: bool,
     startup_fullscreen_pending: bool,
@@ -245,6 +346,7 @@ impl OctoShell {
             theme,
             start_menu_open: std::env::var_os("OCTOKING_OPEN_START_MENU").is_some(),
             start_menu_size,
+            start_button_rect: None,
             launcher_search: String::new(),
             selected_category: None,
             credits: CreditsWindowState::default(),
@@ -274,7 +376,7 @@ impl OctoShell {
             cascade_offset: 0,
             pending_open_requests: Vec::new(),
             last_desktop_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 700.0)),
-            z_order_dirty: false,
+            pending_move_to_top: VecDeque::new(),
             fullscreen,
             startup_fullscreen_pending: fullscreen,
             ppm_dump: PpmDumpState::from_env(),
@@ -384,7 +486,6 @@ impl OctoShell {
             restore_rect: if maximize { Some(normal_rect) } else { None },
             minimized: false,
             maximized: maximize,
-            pinned_internal: false,
             module: if crashed.is_some() { None } else { Some(instance) },
             crashed,
         };
@@ -392,7 +493,6 @@ impl OctoShell {
         self.windows.push(win);
         self.focus_window(win_id);
         self.desktop_has_focus = false;
-        self.z_order_dirty = true;
         self.drain_service_commands(win_id);
     }
 
@@ -407,25 +507,94 @@ impl OctoShell {
         let _ = self.service_ctx.settings.save();
     }
 
+    fn enqueue_move_to_top(&mut self, win_id: u64) {
+        self.pending_move_to_top.retain(|&id| id != win_id);
+        self.pending_move_to_top.push_back(win_id);
+    }
+
+    fn flush_pending_z_order(&mut self, ctx: &egui::Context) {
+        while let Some(win_id) = self.pending_move_to_top.pop_front() {
+            if self.windows.iter().any(|w| w.id == win_id && !w.minimized) {
+                ctx.move_to_top(LayerId::new(Order::Middle, Id::new(("octo_win", win_id))));
+                ctx.request_repaint();
+                break;
+            }
+        }
+    }
+
     fn focus_window(&mut self, win_id: u64) {
         if let Some(idx) = self.windows.iter().position(|w| w.id == win_id) {
-            let was_minimized = self.windows[idx].minimized;
             let mut win = self.windows.remove(idx);
             win.minimized = false;
-            let insert_at = if win.pinned_internal {
-                self.windows.len()
-            } else {
-                self.windows
-                    .iter()
-                    .position(|w| w.pinned_internal)
-                    .unwrap_or(self.windows.len())
-            };
-            self.windows.insert(insert_at, win);
+            self.windows.push(win);
             self.active_window_id = Some(win_id);
             self.desktop_has_focus = false;
             self.start_menu_open = false;
-            if was_minimized || idx != insert_at {
-                self.z_order_dirty = true;
+            self.enqueue_move_to_top(win_id);
+        }
+    }
+
+    fn cascade_windows(&mut self, desktop_rect: Rect) {
+        let visible_indices: Vec<usize> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.minimized)
+            .map(|(i, _)| i)
+            .collect();
+        let rects = compute_cascade_rects(visible_indices.len(), desktop_rect);
+        for (idx, rect) in visible_indices.iter().copied().zip(rects) {
+            let win = &mut self.windows[idx];
+            win.maximized = false;
+            win.restore_rect = None;
+            win.rect = rect;
+        }
+        if let Some(&top_idx) = visible_indices.last() {
+            let top_id = self.windows[top_idx].id;
+            self.focus_window(top_id);
+        }
+    }
+
+    fn tile_windows(&mut self, desktop_rect: Rect) {
+        let visible_indices: Vec<usize> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.minimized)
+            .map(|(i, _)| i)
+            .collect();
+        let rects = compute_tile_rects(visible_indices.len(), desktop_rect);
+        for (idx, rect) in visible_indices.iter().copied().zip(rects) {
+            let win = &mut self.windows[idx];
+            win.maximized = false;
+            win.restore_rect = None;
+            win.rect = rect;
+        }
+        if let Some(&top_idx) = visible_indices.last() {
+            let top_id = self.windows[top_idx].id;
+            self.focus_window(top_id);
+        }
+    }
+
+    fn minimize_all_windows(&mut self) {
+        for win in &mut self.windows {
+            win.minimized = true;
+        }
+        self.pending_move_to_top.clear();
+        self.active_window_id = None;
+        self.desktop_has_focus = true;
+        self.start_menu_open = false;
+    }
+
+    fn clamp_all_windows_to_desktop(&mut self, desktop_rect: Rect) {
+        for win in &mut self.windows {
+            if win.maximized {
+                win.rect = desktop_rect;
+                if let Some(rest) = win.restore_rect.as_mut() {
+                    *rest = clamp_window_rect(*rest, desktop_rect);
+                }
+            } else {
+                win.rect = clamp_window_rect(win.rect, desktop_rect);
             }
         }
     }
@@ -439,14 +608,6 @@ impl OctoShell {
                 .find(|w| !w.minimized)
                 .map(|w| w.id);
         }
-    }
-
-    fn toggle_internal_pin(&mut self, win_id: u64) {
-        if let Some(win) = self.windows.iter_mut().find(|w| w.id == win_id) {
-            win.pinned_internal = !win.pinned_internal;
-        }
-        self.focus_window(win_id);
-        self.z_order_dirty = true;
     }
 
     fn request_close_window(&mut self, win_id: u64, force: bool) {
@@ -471,8 +632,8 @@ impl OctoShell {
             if self.confirm_close_id == Some(win_id) {
                 self.confirm_close_id = None;
             }
+            self.pending_move_to_top.retain(|&id| id != win_id);
             self.refresh_active_after_hide(win_id);
-            self.z_order_dirty = true;
         }
     }
 
@@ -801,9 +962,7 @@ impl OctoShell {
         let palette = active_palette(ui.ctx());
         let entries = self.desktop_entries();
 
-        let max_rows = ((desktop_rect.height() - ICON_PAD_Y * 2.0) / ICON_CELL_H)
-            .floor()
-            .max(1.0) as usize;
+        let max_rows = desktop_icon_max_rows(desktop_rect.height());
         let max_rel_x = (desktop_rect.width() - ICON_CELL_W).max(0.0);
         let max_rel_y = (desktop_rect.height() - ICON_CELL_H).max(0.0);
 
@@ -1100,14 +1259,6 @@ impl OctoShell {
         }
     }
 
-    fn sync_window_z_order(&self, ctx: &egui::Context) {
-        for win in &self.windows {
-            if !win.minimized {
-                ctx.move_to_top(LayerId::new(Order::Middle, Id::new(("octo_win", win.id))));
-            }
-        }
-    }
-
     fn render_windows(&mut self, ctx: &egui::Context, desktop_rect: Rect) {
         let palette = active_palette(ctx);
 
@@ -1140,16 +1291,10 @@ impl OctoShell {
             }
         }
 
-        if !self.windows.is_empty() {
-            self.sync_window_z_order(ctx);
-            self.z_order_dirty = false;
-        }
-
         let ids: Vec<u64> = self.windows.iter().map(|w| w.id).collect();
         let top_non_min = self.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
 
         let mut bring_to_front: Option<u64> = None;
-        let mut toggle_pin_id: Option<u64> = None;
         let mut popout_module_id: Option<String> = None;
         let mut close_id: Option<u64> = None;
         let mut restart_id: Option<u64> = None;
@@ -1165,13 +1310,7 @@ impl OctoShell {
             if self.windows[idx].maximized {
                 self.windows[idx].rect = desktop_rect;
             } else {
-                let mut r = self.windows[idx].rect;
-                let w = r.width().clamp(240.0, desktop_rect.width().max(240.0));
-                let h = r.height().clamp(160.0, desktop_rect.height().max(160.0));
-                let x = r.left().clamp(desktop_rect.left(), (desktop_rect.right() - 80.0).max(desktop_rect.left()));
-                let y = r.top().clamp(desktop_rect.top(), (desktop_rect.bottom() - 32.0).max(desktop_rect.top()));
-                r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-                self.windows[idx].rect = r;
+                self.windows[idx].rect = clamp_window_rect(self.windows[idx].rect, desktop_rect);
             }
 
             let is_focused = !self.desktop_has_focus
@@ -1200,7 +1339,7 @@ impl OctoShell {
                     let border = 3.0;
                     let edge_hit = 7.0;
                     let corner_hit = 12.0;
-                    let win_min_size = Vec2::new(240.0, 160.0);
+                    let win_min_size = Vec2::new(WIN_MIN_W, WIN_MIN_H);
 
                     // Top edge & top corners interacted before titlebar buttons so buttons keep click priority
                     if !self.windows[idx].maximized
@@ -1253,7 +1392,7 @@ impl OctoShell {
                         Color32::WHITE,
                     );
 
-                    // Titlebar buttons on right
+                    // Titlebar buttons on right: [ ^ Pop Out | _ Min | □ Max | X Close ]
                     let btn_w = 16.0;
                     let btn_h = 14.0;
                     let btn_y = title_rect.center().y - btn_h * 0.5;
@@ -1269,12 +1408,8 @@ impl OctoShell {
                         Pos2::new(max_rect.left() - 2.0 - btn_w, btn_y),
                         Vec2::new(btn_w, btn_h),
                     );
-                    let pin_rect = Rect::from_min_size(
-                        Pos2::new(min_rect.left() - 4.0 - btn_w, btn_y),
-                        Vec2::new(btn_w, btn_h),
-                    );
                     let popout_rect = Rect::from_min_size(
-                        Pos2::new(pin_rect.left() - 2.0 - btn_w, btn_y),
+                        Pos2::new(min_rect.left() - 4.0 - btn_w, btn_y),
                         Vec2::new(btn_w, btn_h),
                     );
 
@@ -1313,7 +1448,7 @@ impl OctoShell {
                         if win.maximized {
                             win.maximized = false;
                             if let Some(rest) = win.restore_rect.take() {
-                                win.rect = rest;
+                                win.rect = clamp_window_rect(rest, desktop_rect);
                             }
                         } else {
                             win.restore_rect = Some(win.rect);
@@ -1322,8 +1457,8 @@ impl OctoShell {
                         }
                     }
                     if title_resp.dragged() && !self.windows[idx].maximized {
-                        self.windows[idx].rect =
-                            self.windows[idx].rect.translate(title_resp.drag_delta());
+                        let moved = self.windows[idx].rect.translate(title_resp.drag_delta());
+                        self.windows[idx].rect = clamp_window_rect(moved, desktop_rect);
                     }
 
                     // Pop Out button (^)
@@ -1351,22 +1486,6 @@ impl OctoShell {
                         popout_module_id = Some(self.windows[idx].module_id.clone());
                     }
 
-                    // Pin button
-                    let pinned = self.windows[idx].pinned_internal;
-                    let pin_resp =
-                        paint_titlebar_button(ui, pin_rect, Id::new(("btn_pin", win_id)), pinned, &palette, |p, r| {
-                            if pinned {
-                                p.rect_filled(r.shrink(2.0), CornerRadius::ZERO, palette.pin_active_bg);
-                            }
-                            let c = r.center();
-                            let fg = if pinned { palette.pin_active_text } else { palette.text_primary };
-                            p.line_segment([Pos2::new(c.x - 3.0, c.y - 2.0), Pos2::new(c.x + 3.0, c.y - 2.0)], Stroke::new(1.5_f32, fg));
-                            p.line_segment([Pos2::new(c.x, c.y - 2.0), Pos2::new(c.x, c.y + 4.0)], Stroke::new(1.5_f32, fg));
-                        });
-                    if pin_resp.clicked() {
-                        toggle_pin_id = Some(win_id);
-                    }
-
                     // Minimize button
                     let min_resp =
                         paint_titlebar_button(ui, min_rect, Id::new(("btn_min", win_id)), false, &palette, |p, r| {
@@ -1391,7 +1510,7 @@ impl OctoShell {
                         if is_max {
                             win.maximized = false;
                             if let Some(rest) = win.restore_rect.take() {
-                                win.rect = rest;
+                                win.rect = clamp_window_rect(rest, desktop_rect);
                             }
                         } else {
                             win.restore_rect = Some(win.rect);
@@ -1482,6 +1601,8 @@ impl OctoShell {
                         ) {
                             bring_to_front = Some(win_id);
                         }
+                        self.windows[idx].rect =
+                            clamp_window_rect(self.windows[idx].rect, desktop_rect);
                     }
                 });
 
@@ -1508,9 +1629,6 @@ impl OctoShell {
             self.focus_window(id);
             self.credits.open = false;
         }
-        if let Some(id) = toggle_pin_id {
-            self.toggle_internal_pin(id);
-        }
         if let Some(mod_id) = popout_module_id {
             if let Err(err) = spawn_octoking_module(&mod_id, None) {
                 self.push_notification(NotifyLevel::Error, err);
@@ -1526,11 +1644,6 @@ impl OctoShell {
         }
         if let Some(id) = close_id {
             self.request_close_window(id, false);
-        }
-
-        if !self.windows.is_empty() {
-            self.sync_window_z_order(ctx);
-            self.z_order_dirty = false;
         }
     }
 
@@ -1566,9 +1679,17 @@ impl OctoShell {
 
                 ui.horizontal(|ui| {
                     // Start [OctoKing] button
-                    let start_clicked =
-                        taskbar_icon_button(ui, &mut self.icons, IconId::Octopus, "OctoKing", self.start_menu_open, 92.0, &palette);
-                    if start_clicked {
+                    let start_resp = taskbar_icon_button_resp(
+                        ui,
+                        &mut self.icons,
+                        IconId::Octopus,
+                        "OctoKing",
+                        self.start_menu_open,
+                        92.0,
+                        &palette,
+                    );
+                    self.start_button_rect = Some(start_resp.rect);
+                    if start_resp.clicked() {
                         self.start_menu_open = !self.start_menu_open;
                         if self.start_menu_open {
                             self.active_window_id = None;
@@ -1699,6 +1820,7 @@ impl OctoShell {
                         ) {
                             self.credits.toggle();
                             if self.credits.open {
+                                self.start_menu_open = false;
                                 self.active_window_id = None;
                             }
                         }
@@ -1770,7 +1892,7 @@ impl OctoShell {
                 if win.maximized {
                     win.maximized = false;
                     if let Some(rest) = win.restore_rect.take() {
-                        win.rect = rest;
+                        win.rect = clamp_window_rect(rest, self.last_desktop_rect);
                     }
                 } else {
                     win.restore_rect = Some(win.rect);
@@ -2089,13 +2211,35 @@ impl OctoShell {
             self.start_menu_open = false;
             self.launcher_search.clear();
             self.open_module(&id, None, false);
-        }
-        if open_credits {
+        } else if open_credits {
             self.start_menu_open = false;
             self.credits.open = true;
-        }
-        if exit_app {
+        } else if exit_app {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            let menu_rect = Rect::from_min_size(menu_pos, Vec2::new(menu_w, menu_h));
+            let no_modal_open = !self.new_folder_modal.open
+                && self.rename_modal.is_none()
+                && self.confirm_close_id.is_none();
+            let esc_pressed = no_modal_open && ctx.input(|i| i.key_pressed(Key::Escape));
+            let clicked_outside = no_modal_open
+                && ctx.input(|i| {
+                    if i.pointer.any_pressed() {
+                        i.pointer
+                            .press_origin()
+                            .or_else(|| i.pointer.interact_pos())
+                            .or_else(|| i.pointer.latest_pos())
+                    } else {
+                        None
+                    }
+                })
+                .is_some_and(|pos| {
+                    !menu_rect.contains(pos)
+                        && self.start_button_rect.is_none_or(|r| !r.contains(pos))
+                });
+            if esc_pressed || clicked_outside {
+                self.start_menu_open = false;
+            }
         }
     }
 
@@ -2474,6 +2618,12 @@ impl eframe::App for OctoShell {
             .frame(egui::Frame::new().fill(palette.desktop_bg).inner_margin(0))
             .show(ctx, |ui| {
                 desktop_rect = ui.max_rect();
+                if desktop_rect != self.last_desktop_rect
+                    && desktop_rect.width() > 0.0
+                    && desktop_rect.height() > 0.0
+                {
+                    self.clamp_all_windows_to_desktop(desktop_rect);
+                }
                 self.last_desktop_rect = desktop_rect;
 
                 // Desktop background click, marquee drag & right-click context menu
@@ -2519,6 +2669,9 @@ impl eframe::App for OctoShell {
                         self.selected_desktop_icons.clear();
                     }
                 }
+                if bg_resp.secondary_clicked() {
+                    self.start_menu_open = false;
+                }
                 bg_resp.context_menu(|ui| {
                     ui.label(RichText::new("OctoKing Desktop").strong());
                     classic_separator(ui);
@@ -2561,6 +2714,29 @@ impl eframe::App for OctoShell {
                         let _ = self.service_ctx.settings.save();
                     }
                     classic_separator(ui);
+                    let has_visible = self.windows.iter().any(|w| !w.minimized);
+                    if ui
+                        .add_enabled(has_visible, egui::Button::new("Cascade Windows"))
+                        .clicked()
+                    {
+                        self.cascade_windows(desktop_rect);
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(has_visible, egui::Button::new("Tile Windows"))
+                        .clicked()
+                    {
+                        self.tile_windows(desktop_rect);
+                        ui.close_menu();
+                    }
+                    if ui
+                        .add_enabled(has_visible, egui::Button::new("Show Desktop (Minimize All)"))
+                        .clicked()
+                    {
+                        self.minimize_all_windows();
+                        ui.close_menu();
+                    }
+                    classic_separator(ui);
                     for preset in ThemePreset::ALL {
                         let label = if *preset == self.theme {
                             format!("* {}", preset.label())
@@ -2587,6 +2763,39 @@ impl eframe::App for OctoShell {
 
                 self.render_desktop_icons(ui, desktop_rect);
             });
+
+        // Ctrl+Tab / Ctrl+Shift+Tab window cycling (stable creation order)
+        if !ctx.wants_keyboard_input()
+            && !self.windows.is_empty()
+            && !self.new_folder_modal.open
+            && self.rename_modal.is_none()
+            && self.confirm_close_id.is_none()
+        {
+            let cycle_reverse = if ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT), Key::Tab)
+            }) {
+                Some(true)
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Tab)) {
+                Some(false)
+            } else {
+                None
+            };
+            if let Some(reverse) = cycle_reverse {
+                let mut sorted_ids: Vec<u64> = self.windows.iter().map(|w| w.id).collect();
+                sorted_ids.sort_unstable();
+                let current_active =
+                    if self.desktop_has_focus || self.start_menu_open || self.credits.open {
+                        None
+                    } else {
+                        self.active_window_id
+                    };
+                if let Some(target_id) = next_cycle_window_id(&sorted_ids, current_active, reverse)
+                {
+                    self.credits.open = false;
+                    self.focus_window(target_id);
+                }
+            }
+        }
 
         // Keyboard shortcuts for desktop selection (Enter opens selected, Delete removes custom shortcuts)
         if self.desktop_has_focus
@@ -2618,6 +2827,7 @@ impl eframe::App for OctoShell {
         self.render_rename_modal(ctx, desktop_rect);
         self.render_confirm_close(ctx, desktop_rect);
         self.render_notifications(ctx, desktop_rect);
+        self.flush_pending_z_order(ctx);
 
         self.ppm_dump.update(ctx);
     }
@@ -3054,5 +3264,379 @@ mod tests {
         assert_eq!(topmost_window_at(&windows, Pos2::new(210.0, 120.0)), Some(2));
         // Empty desktop misses all windows
         assert_eq!(topmost_window_at(&windows, Pos2::new(10.0, 10.0)), None);
+    }
+
+    fn make_test_shell(ctx: &egui::Context, desktop_rect: Rect) -> OctoShell {
+        let settings = SettingsStore::load_or_default(
+            std::env::temp_dir().join("octoking_shell_unit_test_unused"),
+        );
+        let service_ctx = ServiceContext::new(ctx.clone(), settings);
+        OctoShell {
+            registry: ModuleRegistry::new(),
+            service_ctx,
+            icons: IconCache::new(),
+            win_icons: WinIconCache::new(),
+            windows: Vec::new(),
+            next_window_id: 1,
+            active_window_id: None,
+            theme: ThemePreset::ClassicTeal,
+            start_menu_open: false,
+            start_menu_size: START_MENU_DEFAULT_SIZE,
+            start_button_rect: None,
+            launcher_search: String::new(),
+            selected_category: None,
+            credits: CreditsWindowState::default(),
+            always_on_top: false,
+            desktop_shortcuts_checked: false,
+            notifications: Vec::new(),
+            ipc_rx: None,
+            _ipc_server: None,
+            shortcuts: None,
+            confirm_close_id: None,
+            desktop_icon_positions: HashMap::new(),
+            custom_desktop_items: Vec::new(),
+            selected_desktop_icons: HashSet::new(),
+            snap_to_grid: false,
+            marquee_start: None,
+            marquee_current: None,
+            marquee_base_selection: HashSet::new(),
+            desktop_has_focus: true,
+            new_folder_modal: NewFolderModal {
+                open: false,
+                name: "New Folder".to_string(),
+                base_dir: PathBuf::from("."),
+            },
+            rename_modal: None,
+            pending_desktop_dialog: None,
+            last_desktop_click: None,
+            cascade_offset: 0,
+            pending_open_requests: Vec::new(),
+            last_desktop_rect: desktop_rect,
+            pending_move_to_top: VecDeque::new(),
+            fullscreen: false,
+            startup_fullscreen_pending: false,
+            ppm_dump: PpmDumpState::from_env(),
+        }
+    }
+
+    fn pointer_press_input(screen_rect: Rect, pos: Pos2, pressed: bool) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(screen_rect),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn clicking_window_behind_brings_it_to_top_in_egui_layer_order() {
+        let ctx = egui::Context::default();
+        let desktop_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 700.0));
+        let screen_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 732.0));
+        apply_theme(&ctx, ThemePreset::ClassicTeal);
+
+        let mut shell = make_test_shell(&ctx, desktop_rect);
+        let win1_rect = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(340.0, 260.0));
+        let win2_rect = Rect::from_min_size(Pos2::new(180.0, 90.0), Vec2::new(340.0, 260.0));
+        shell.windows.push(WindowInstance {
+            id: 1,
+            module_id: "win1".to_string(),
+            title: "Window One".to_string(),
+            icon: IconId::Notepad,
+            rect: win1_rect,
+            restore_rect: None,
+            minimized: false,
+            maximized: false,
+            module: None,
+            crashed: None,
+        });
+        shell.windows.push(WindowInstance {
+            id: 2,
+            module_id: "win2".to_string(),
+            title: "Window Two".to_string(),
+            icon: IconId::Paint,
+            rect: win2_rect,
+            restore_rect: None,
+            minimized: false,
+            maximized: false,
+            module: None,
+            crashed: None,
+        });
+        shell.active_window_id = Some(2);
+        shell.desktop_has_focus = false;
+        shell.enqueue_move_to_top(2);
+
+        let win1_layer = LayerId::new(Order::Middle, Id::new(("octo_win", 1_u64)));
+        let win2_layer = LayerId::new(Order::Middle, Id::new(("octo_win", 2_u64)));
+
+        let run_frame = |shell: &mut OctoShell, raw: egui::RawInput| {
+            let _ = ctx.run(raw, |ctx| {
+                shell.render_taskbar(ctx);
+                shell.render_windows(ctx, desktop_rect);
+                shell.flush_pending_z_order(ctx);
+            });
+        };
+
+        // Establish initial order with win 2 on top.
+        run_frame(
+            &mut shell,
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            },
+        );
+        run_frame(
+            &mut shell,
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            ctx.memory(|m| m.areas().top_layer_id(Order::Middle)),
+            Some(win2_layer),
+            "win 2 should initially be on top"
+        );
+
+        // Click exposed region of win 1 (behind win 2), then settle for a second frame.
+        let exposed_win1 = Pos2::new(80.0, 120.0);
+        assert!(win1_rect.contains(exposed_win1) && !win2_rect.contains(exposed_win1));
+        run_frame(
+            &mut shell,
+            pointer_press_input(screen_rect, exposed_win1, true),
+        );
+        run_frame(
+            &mut shell,
+            pointer_press_input(screen_rect, exposed_win1, false),
+        );
+        assert_eq!(
+            ctx.memory(|m| m.areas().top_layer_id(Order::Middle)),
+            Some(win1_layer),
+            "win 1 should move to top after clicking its exposed region"
+        );
+        assert_eq!(shell.active_window_id, Some(1));
+
+        // Click exposed region of win 2, then verify win 2 returns to top.
+        let exposed_win2 = Pos2::new(450.0, 200.0);
+        assert!(win2_rect.contains(exposed_win2) && !win1_rect.contains(exposed_win2));
+        run_frame(
+            &mut shell,
+            pointer_press_input(screen_rect, exposed_win2, true),
+        );
+        run_frame(
+            &mut shell,
+            pointer_press_input(screen_rect, exposed_win2, false),
+        );
+        assert_eq!(
+            ctx.memory(|m| m.areas().top_layer_id(Order::Middle)),
+            Some(win2_layer),
+            "win 2 should return to top after clicking it"
+        );
+        assert_eq!(shell.active_window_id, Some(2));
+    }
+
+    #[test]
+    fn flush_pending_z_order_pops_at_most_one_visible_window_per_frame() {
+        let ctx = egui::Context::default();
+        let desktop_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 700.0));
+        let mut shell = make_test_shell(&ctx, desktop_rect);
+        for (id, minimized) in [(1_u64, true), (2_u64, false), (3_u64, false)] {
+            shell.windows.push(WindowInstance {
+                id,
+                module_id: format!("m{id}"),
+                title: format!("Win {id}"),
+                icon: IconId::Notepad,
+                rect: Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(300.0, 200.0)),
+                restore_rect: None,
+                minimized,
+                maximized: false,
+                module: None,
+                crashed: None,
+            });
+        }
+        // Queue: closed (99), minimized (1), visible (2), visible (3)
+        shell.enqueue_move_to_top(99);
+        shell.enqueue_move_to_top(1);
+        shell.enqueue_move_to_top(2);
+        shell.enqueue_move_to_top(3);
+        // Re-enqueue 2 to verify deduplication moves it to back
+        shell.enqueue_move_to_top(2);
+        assert_eq!(
+            shell.pending_move_to_top.iter().copied().collect::<Vec<_>>(),
+            vec![99, 1, 3, 2]
+        );
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            shell.render_windows(ctx, desktop_rect);
+            shell.flush_pending_z_order(ctx);
+        });
+        // Skipped 99 & 1, flushed 3, left 2 for the next frame
+        assert_eq!(
+            shell.pending_move_to_top.iter().copied().collect::<Vec<_>>(),
+            vec![2]
+        );
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            shell.render_windows(ctx, desktop_rect);
+            shell.flush_pending_z_order(ctx);
+        });
+        assert!(shell.pending_move_to_top.is_empty());
+        assert_eq!(
+            ctx.memory(|m| m.areas().top_layer_id(Order::Middle)),
+            Some(LayerId::new(Order::Middle, Id::new(("octo_win", 2_u64))))
+        );
+    }
+
+    #[test]
+    fn cascade_rects_step_and_stay_inside_desktop() {
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 700.0));
+        assert!(compute_cascade_rects(0, desktop).is_empty());
+
+        let rects = compute_cascade_rects(5, desktop);
+        assert_eq!(rects.len(), 5);
+        for (i, r) in rects.iter().enumerate() {
+            assert!(
+                r.left() >= desktop.left()
+                    && r.top() >= desktop.top()
+                    && r.right() <= desktop.right()
+                    && r.bottom() <= desktop.bottom(),
+                "cascade rect {i} escaped desktop: {r:?}"
+            );
+            if i > 0 {
+                assert!(r.left() > rects[i - 1].left());
+                assert!(r.top() > rects[i - 1].top());
+            }
+        }
+
+        // Many windows wrap instead of marching off-screen
+        let many = compute_cascade_rects(20, desktop);
+        for r in many {
+            assert!(desktop.contains_rect(r), "wrapped cascade rect escaped: {r:?}");
+        }
+
+        // Tiny desktop still clamps cleanly without panic
+        let tiny = Rect::from_min_size(Pos2::ZERO, Vec2::new(260.0, 180.0));
+        for r in compute_cascade_rects(3, tiny) {
+            assert!(r.left() >= tiny.left() && r.top() >= tiny.top());
+            assert!(r.right() <= tiny.right() + 0.01 && r.bottom() <= tiny.bottom() + 0.01);
+        }
+    }
+
+    #[test]
+    fn tile_rects_cover_desktop_without_overlap() {
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 700.0));
+        assert!(compute_tile_rects(0, desktop).is_empty());
+
+        for count in [1, 2, 3, 4, 5, 6] {
+            let rects = compute_tile_rects(count, desktop);
+            assert_eq!(rects.len(), count);
+            let mut total_area = 0.0_f32;
+            for i in 0..rects.len() {
+                let r = rects[i];
+                assert!(r.width() > 0.0 && r.height() > 0.0);
+                assert!(r.left() >= desktop.left() - 0.01 && r.right() <= desktop.right() + 0.01);
+                assert!(r.top() >= desktop.top() - 0.01 && r.bottom() <= desktop.bottom() + 0.01);
+                total_area += r.width() * r.height();
+                for (j, other) in rects.iter().enumerate().skip(i + 1) {
+                    let inter = r.intersect(*other);
+                    assert!(
+                        !inter.is_positive(),
+                        "tile count={count}: rects {i} ({r:?}) and {j} ({other:?}) overlap"
+                    );
+                }
+            }
+            let expected_area = desktop.width() * desktop.height();
+            assert!(
+                (total_area - expected_area).abs() < 1.0,
+                "tile count={count}: area {total_area} != {expected_area}"
+            );
+        }
+    }
+
+    #[test]
+    fn minimize_all_hides_windows_and_focuses_desktop() {
+        let ctx = egui::Context::default();
+        let desktop = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 700.0));
+        let mut shell = make_test_shell(&ctx, desktop);
+        for id in [1_u64, 2_u64] {
+            shell.windows.push(WindowInstance {
+                id,
+                module_id: format!("m{id}"),
+                title: format!("Win {id}"),
+                icon: IconId::Notepad,
+                rect: Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(300.0, 200.0)),
+                restore_rect: None,
+                minimized: false,
+                maximized: false,
+                module: None,
+                crashed: None,
+            });
+        }
+        shell.active_window_id = Some(2);
+        shell.desktop_has_focus = false;
+        shell.start_menu_open = true;
+        shell.enqueue_move_to_top(2);
+
+        shell.minimize_all_windows();
+
+        assert!(shell.windows.iter().all(|w| w.minimized));
+        assert_eq!(shell.active_window_id, None);
+        assert!(shell.desktop_has_focus);
+        assert!(!shell.start_menu_open);
+        assert!(shell.pending_move_to_top.is_empty());
+    }
+
+    #[test]
+    fn clamp_window_rect_keeps_drag_handle_visible() {
+        let desktop = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 600.0));
+
+        let off_left = Rect::from_min_size(Pos2::new(-500.0, -200.0), Vec2::new(300.0, 200.0));
+        let c_left = clamp_window_rect(off_left, desktop);
+        assert_eq!(c_left.min, Pos2::ZERO);
+
+        let off_right = Rect::from_min_size(Pos2::new(999.0, 999.0), Vec2::new(300.0, 200.0));
+        let c_right = clamp_window_rect(off_right, desktop);
+        assert_eq!(c_right.left(), desktop.right() - WIN_VISIBLE_HANDLE_W);
+        assert_eq!(c_right.top(), desktop.bottom() - WIN_VISIBLE_HANDLE_H);
+
+        let huge = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(2000.0, 1500.0));
+        let c_huge = clamp_window_rect(huge, desktop);
+        assert_eq!(c_huge.size(), desktop.size());
+    }
+
+    #[test]
+    fn next_cycle_window_id_cycles_forward_and_backward() {
+        assert_eq!(next_cycle_window_id(&[], None, false), None);
+        let ids = [1_u64, 3, 5];
+        assert_eq!(next_cycle_window_id(&ids, None, false), Some(1));
+        assert_eq!(next_cycle_window_id(&ids, None, true), Some(5));
+        assert_eq!(next_cycle_window_id(&ids, Some(1), false), Some(3));
+        assert_eq!(next_cycle_window_id(&ids, Some(5), false), Some(1));
+        assert_eq!(next_cycle_window_id(&ids, Some(1), true), Some(5));
+        assert_eq!(next_cycle_window_id(&ids, Some(3), true), Some(1));
+    }
+
+    #[test]
+    fn desktop_icon_max_rows_prevents_vertical_overlap() {
+        assert_eq!(desktop_icon_max_rows(50.0), 1);
+        assert_eq!(desktop_icon_max_rows(320.0), 3);
+        assert_eq!(desktop_icon_max_rows(350.0), 4);
+        for h in [100.0_f32, 320.0, 350.0, 700.0] {
+            let rows = desktop_icon_max_rows(h);
+            let last_bottom = ICON_PAD_Y + (rows - 1) as f32 * ICON_STEP_Y + ICON_CELL_H;
+            if rows > 1 {
+                assert!(
+                    last_bottom <= h - ICON_PAD_Y + 0.01,
+                    "height {h}: {rows} rows overflow (last_bottom={last_bottom})"
+                );
+            }
+        }
     }
 }

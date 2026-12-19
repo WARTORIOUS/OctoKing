@@ -854,6 +854,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cozy-chess"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27029a361056fc4f85ee27c02c8b3d219be061cb5ee95392541d4d5fc8aaff68"
+dependencies = [
+ "cozy-chess-types",
+]
+
+[[package]]
+name = "cozy-chess-types"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "276b4804775347af35852c80665ad23d62a9ee742a14656e7da6a7b1cee74ee9"
+
+[[package]]
 name = "cpal"
 version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2632,7 +2647,7 @@ dependencies = [
 
 [[package]]
 name = "octoking"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "dirs",
  "eframe",
@@ -2640,20 +2655,26 @@ dependencies = [
  "octoking-core",
  "octoking-mod-archive",
  "octoking-mod-calc",
+ "octoking-mod-chess",
  "octoking-mod-explorer",
  "octoking-mod-image-viewer",
+ "octoking-mod-minesweeper",
  "octoking-mod-notepad",
  "octoking-mod-paint",
  "octoking-mod-player",
  "octoking-mod-programs",
+ "octoking-mod-puzzles",
+ "octoking-mod-reader",
  "octoking-mod-search",
+ "octoking-mod-solitaire",
  "octoking-mod-sound",
+ "octoking-mod-sudoku",
  "octoking-ui",
 ]
 
 [[package]]
 name = "octoking-audio"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "cpal",
  "hound",
@@ -2662,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-core"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "arboard",
  "dirs",
@@ -2675,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-media"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2687,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-archive"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "egui",
@@ -2700,7 +2721,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-calc"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "egui",
  "octoking-core",
@@ -2710,8 +2731,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "octoking-mod-chess"
+version = "0.10.0"
+dependencies = [
+ "cozy-chess",
+ "egui",
+ "octoking-core",
+ "octoking-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "octoking-mod-explorer"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2726,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-image-viewer"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "egui",
  "image",
@@ -2737,8 +2770,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "octoking-mod-minesweeper"
+version = "0.10.0"
+dependencies = [
+ "chrono",
+ "egui",
+ "octoking-core",
+ "octoking-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "octoking-mod-notepad"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "egui",
@@ -2750,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-paint"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "egui",
  "image",
@@ -2762,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-player"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2776,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "octoking-mod-programs"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "egui",
  "octoking-core",
@@ -2784,8 +2829,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "octoking-mod-puzzles"
+version = "0.10.0"
+dependencies = [
+ "chrono",
+ "egui",
+ "octoking-core",
+ "octoking-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "octoking-mod-reader"
+version = "0.10.0"
+dependencies = [
+ "egui",
+ "octoking-core",
+ "octoking-ui",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "octoking-mod-search"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -2797,8 +2866,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "octoking-mod-solitaire"
+version = "0.10.0"
+dependencies = [
+ "chrono",
+ "egui",
+ "octoking-core",
+ "octoking-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "octoking-mod-sound"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "egui",
  "octoking-audio",
@@ -2809,8 +2890,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "octoking-mod-sudoku"
+version = "0.10.0"
+dependencies = [
+ "chrono",
+ "egui",
+ "octoking-core",
+ "octoking-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "octoking-ui"
-version = "0.6.0"
+version = "0.10.0"
 dependencies = [
  "chrono",
  "eframe",

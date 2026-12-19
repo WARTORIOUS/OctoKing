@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use octoking_audio::{load_audio_file, AudioBuffer, AudioPlayer};
 
+use crate::analyzer::{analyze_mono_window, AudioVisFrame};
 use crate::backend::{
     AspectRatio, EqSettings, MediaBackend, MediaMetaInfo, PlaybackSnapshot, TrackInfo, VideoFrame,
 };
@@ -22,6 +23,8 @@ pub struct NativeAudioBackend {
     cursor_secs: f64,
     last_tick: Instant,
     spectrum_cache: [f32; 16],
+    waveform_cache: [f32; 64],
+    band_energy_cache: (f32, f32, f32),
 }
 
 impl Default for NativeAudioBackend {
@@ -46,6 +49,8 @@ impl NativeAudioBackend {
             cursor_secs: 0.0,
             last_tick: Instant::now(),
             spectrum_cache: [0.0; 16],
+            waveform_cache: [0.0; 64],
+            band_energy_cache: (0.0, 0.0, 0.0),
         }
     }
 
@@ -93,49 +98,79 @@ impl NativeAudioBackend {
         Ok(())
     }
 
+    fn clear_vis_cache(&mut self) {
+        self.spectrum_cache = [0.0; 16];
+        self.waveform_cache = [0.0; 64];
+        self.band_energy_cache = (0.0, 0.0, 0.0);
+    }
+
+    fn decay_vis_cache(&mut self) {
+        for b in &mut self.spectrum_cache {
+            *b *= 0.72;
+            if *b < 1e-4 {
+                *b = 0.0;
+            }
+        }
+        for w in &mut self.waveform_cache {
+            *w *= 0.65;
+            if w.abs() < 1e-4 {
+                *w = 0.0;
+            }
+        }
+        let (b, m, t) = self.band_energy_cache;
+        let snap = |v: f32| if v < 1e-4 { 0.0 } else { v };
+        self.band_energy_cache = (snap(b * 0.72), snap(m * 0.72), snap(t * 0.72));
+    }
+
     fn update_spectrum_snapshot(&mut self) {
         if !self.is_playing || self.is_paused {
-            for b in &mut self.spectrum_cache {
-                *b *= 0.72;
-            }
+            self.decay_vis_cache();
             return;
         }
         let Some(buf) = self.active_buf.as_ref() else {
+            self.clear_vis_cache();
             return;
         };
         let frame = self.player.position_frame();
         let ch = buf.channels.max(1) as usize;
         let total = buf.frame_count();
-        if total == 0 || buf.samples.is_empty() {
+        if total == 0 || buf.samples.is_empty() || buf.sample_rate == 0 {
+            self.clear_vis_cache();
             return;
         }
-        let window_frames = (buf.sample_rate as usize / 30).clamp(64, 1536);
-        let start_f = frame.min(total.saturating_sub(1));
+        let window_frames = (buf.sample_rate as usize / 25).clamp(256, 2048);
+        let start_f = frame
+            .saturating_sub(window_frames / 4)
+            .min(total.saturating_sub(1));
         let end_f = (start_f + window_frames).min(total);
-        let span = (end_f - start_f).max(1);
+        let span = end_f.saturating_sub(start_f);
+        if span == 0 {
+            self.clear_vis_cache();
+            return;
+        }
 
-        // Simple per-band finite-difference & energy estimate across 16 perceptual windows
-        let mut prev_l = 0.0_f32;
-        let mut sums = [0.0_f32; 16];
-        let mut diff_sums = [0.0_f32; 16];
-        for (i, f) in (start_f..end_f).enumerate() {
-            let s = buf.samples[f * ch];
-            let diff = (s - prev_l).abs();
-            prev_l = s;
-            let bin = (i * 16) / span;
-            sums[bin] += s.abs();
-            diff_sums[bin] += diff;
-        }
-        let per_bin = (span as f32 / 16.0).max(1.0);
-        let live_peak = self.player.live_peak().max(0.05);
+        let vis = if ch == 1 {
+            analyze_mono_window(&buf.samples[start_f..end_f], buf.sample_rate)
+        } else {
+            let inv = 1.0 / ch as f32;
+            let mut mono = Vec::with_capacity(span);
+            for f in start_f..end_f {
+                let base = f * ch;
+                let end = (base + ch).min(buf.samples.len());
+                if end <= base {
+                    break;
+                }
+                let sum: f32 = buf.samples[base..end].iter().copied().sum();
+                mono.push(sum * inv);
+            }
+            analyze_mono_window(&mono, buf.sample_rate)
+        };
+
         for band in 0..16 {
-            let low_weight = 1.0 - (band as f32 / 15.0);
-            let high_weight = band as f32 / 15.0;
-            let raw = (sums[band] / per_bin) * (1.2 + low_weight * 0.9)
-                + (diff_sums[band] / per_bin) * (0.4 + high_weight * 1.4);
-            let scaled = (raw * 1.6).max(live_peak * (0.35 + 0.45 * low_weight)).clamp(0.0, 1.0);
-            self.spectrum_cache[band] = self.spectrum_cache[band] * 0.35 + scaled * 0.65;
+            self.spectrum_cache[band] = self.spectrum_cache[band] * 0.35 + vis.spectrum[band] * 0.65;
         }
+        self.waveform_cache = vis.waveform;
+        self.band_energy_cache = AudioVisFrame::energies_from_spectrum(&self.spectrum_cache);
     }
 }
 
@@ -218,7 +253,7 @@ impl MediaBackend for NativeAudioBackend {
         self.is_playing = false;
         self.is_paused = false;
         self.cursor_secs = 0.0;
-        self.spectrum_cache = [0.0; 16];
+        self.clear_vis_cache();
     }
 
     fn seek_secs(&mut self, secs: f64) -> Result<(), String> {
@@ -240,7 +275,11 @@ impl MediaBackend for NativeAudioBackend {
     }
 
     fn set_volume(&mut self, volume: f32) {
-        self.volume = volume.clamp(0.0, 1.5);
+        let clamped = volume.clamp(0.0, 1.5);
+        if (self.volume - clamped).abs() <= f32::EPSILON {
+            return;
+        }
+        self.volume = clamped;
         if self.is_playing {
             let secs = self.state().position_secs;
             let was_paused = self.is_paused;
@@ -251,6 +290,9 @@ impl MediaBackend for NativeAudioBackend {
     }
 
     fn set_muted(&mut self, muted: bool) {
+        if self.muted == muted {
+            return;
+        }
         self.muted = muted;
         if self.is_playing {
             let secs = self.state().position_secs;
@@ -262,7 +304,11 @@ impl MediaBackend for NativeAudioBackend {
     }
 
     fn set_rate(&mut self, rate: f32) -> Result<(), String> {
-        self.rate = rate.clamp(0.25, 3.0);
+        let clamped = rate.clamp(0.25, 3.0);
+        if (self.rate - clamped).abs() <= f32::EPSILON {
+            return Ok(());
+        }
+        self.rate = clamped;
         if self.is_playing {
             let secs = self.state().position_secs;
             let was_paused = self.is_paused;
@@ -333,6 +379,9 @@ impl MediaBackend for NativeAudioBackend {
     fn set_aspect_ratio(&mut self, _aspect: AspectRatio) {}
 
     fn set_eq(&mut self, eq: &EqSettings) {
+        if self.eq == *eq {
+            return;
+        }
         self.eq = eq.clone();
         if self.is_playing {
             let secs = self.state().position_secs;
@@ -351,9 +400,61 @@ impl MediaBackend for NativeAudioBackend {
         self.spectrum_cache
     }
 
+    fn waveform_samples(&self) -> [f32; 64] {
+        self.waveform_cache
+    }
+
+    fn band_energies(&self) -> (f32, f32, f32) {
+        self.band_energy_cache
+    }
+
     fn shutdown(&mut self) {
         self.stop();
         self.source_buf = None;
         self.active_buf = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_150_amplifies_buffer_and_persists_across_tracks() {
+        let mut backend = NativeAudioBackend::new();
+        backend.set_volume(1.5);
+        assert!((backend.volume - 1.5).abs() < 1e-6);
+
+        backend.source_buf = Some(AudioBuffer {
+            sample_rate: 44_100,
+            channels: 1,
+            samples: vec![0.4, -0.4, 0.8, -0.8],
+        });
+
+        let processed = backend
+            .build_processed_buffer()
+            .expect("processed buffer");
+        assert!((processed.samples[0] - 0.6).abs() < 1e-5);
+        assert!((processed.samples[1] + 0.6).abs() < 1e-5);
+        assert!((processed.samples[2] - 1.0).abs() < 1e-5);
+        assert!((processed.samples[3] + 1.0).abs() < 1e-5);
+
+        // Simulate loading a second track (stop + replace source_buf) and verifying volume survives.
+        backend.stop();
+        backend.source_buf = Some(AudioBuffer {
+            sample_rate: 44_100,
+            channels: 1,
+            samples: vec![0.2, -0.2],
+        });
+        assert!((backend.volume - 1.5).abs() < 1e-6);
+        let second = backend
+            .build_processed_buffer()
+            .expect("second processed buffer");
+        assert!((second.samples[0] - 0.3).abs() < 1e-5);
+        assert!((second.samples[1] + 0.3).abs() < 1e-5);
+
+        // Verify upper clamp remains 1.5 (not 1.0).
+        backend.set_volume(2.5);
+        assert!((backend.volume - 1.5).abs() < 1e-6);
     }
 }

@@ -82,6 +82,23 @@ pub fn uninstall_shortcuts(modules: &[ModuleMeta]) -> Result<usize, String> {
     }
 }
 
+const SHORTCUT_FOLDER_NAME: &str = "OctoKing";
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn windows_start_menu_dir(appdata: &Path) -> PathBuf {
+    appdata
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join(SHORTCUT_FOLDER_NAME)
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux", test)), allow(dead_code))]
+fn windows_desktop_folder(desktop: &Path) -> PathBuf {
+    desktop.join(SHORTCUT_FOLDER_NAME)
+}
+
 #[cfg(target_os = "windows")]
 fn ps_escape(s: &str) -> String {
     s.replace('\'', "''")
@@ -97,19 +114,21 @@ fn install_windows_shortcuts(
     let appdata = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .ok_or_else(|| "APPDATA environment variable is not set".to_string())?;
-    let start_menu_dir = appdata
-        .join("Microsoft")
-        .join("Windows")
-        .join("Start Menu")
-        .join("Programs")
-        .join("OctoKing");
+    let start_menu_dir = windows_start_menu_dir(&appdata);
     std::fs::create_dir_all(&start_menu_dir).map_err(|e| e.to_string())?;
 
     let mut script = String::from("$ws = New-Object -ComObject WScript.Shell\n");
     let mut created = 0usize;
 
     let desktop_dir = if include_desktop {
-        dirs::desktop_dir()
+        match dirs::desktop_dir() {
+            Some(desktop) => {
+                let folder = windows_desktop_folder(&desktop);
+                std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                Some(folder)
+            }
+            None => None,
+        }
     } else {
         None
     };
@@ -170,12 +189,7 @@ fn install_windows_shortcuts(
 fn uninstall_windows_shortcuts(entries: &[ShortcutEntry]) -> Result<usize, String> {
     let mut removed = 0usize;
     if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
-        let start_menu_dir = appdata
-            .join("Microsoft")
-            .join("Windows")
-            .join("Start Menu")
-            .join("Programs")
-            .join("OctoKing");
+        let start_menu_dir = windows_start_menu_dir(&appdata);
         if start_menu_dir.exists() {
             if let Ok(read_dir) = std::fs::read_dir(&start_menu_dir) {
                 removed += read_dir.count();
@@ -185,6 +199,15 @@ fn uninstall_windows_shortcuts(entries: &[ShortcutEntry]) -> Result<usize, Strin
     }
 
     if let Some(desktop) = dirs::desktop_dir() {
+        let desktop_folder = windows_desktop_folder(&desktop);
+        if desktop_folder.exists() {
+            if let Ok(read_dir) = std::fs::read_dir(&desktop_folder) {
+                removed += read_dir.count();
+            }
+            std::fs::remove_dir_all(&desktop_folder).map_err(|e| e.to_string())?;
+        }
+
+        // Also clean up any legacy loose desktop shortcuts from older versions.
         for entry in entries {
             let lnk = desktop.join(format!("{}.lnk", entry.file_stem));
             if lnk.exists() {
@@ -210,7 +233,14 @@ fn install_linux_shortcuts(
     std::fs::create_dir_all(&apps_dir).map_err(|e| e.to_string())?;
 
     let desktop_dir = if include_desktop {
-        dirs::desktop_dir()
+        match dirs::desktop_dir() {
+            Some(desktop) => {
+                let folder = windows_desktop_folder(&desktop);
+                std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                Some(folder)
+            }
+            None => None,
+        }
     } else {
         None
     };
@@ -257,6 +287,15 @@ fn uninstall_linux_shortcuts(entries: &[ShortcutEntry]) -> Result<usize, String>
         .unwrap_or_else(|| PathBuf::from(".local/share"))
         .join("applications");
     let desktop_dir = dirs::desktop_dir();
+    if let Some(desktop) = desktop_dir.as_ref() {
+        let desktop_folder = windows_desktop_folder(desktop);
+        if desktop_folder.exists() {
+            if let Ok(read_dir) = std::fs::read_dir(&desktop_folder) {
+                removed += read_dir.count();
+            }
+            std::fs::remove_dir_all(&desktop_folder).map_err(|e| e.to_string())?;
+        }
+    }
 
     for entry in entries {
         let filename = format!("octoking-{}.desktop", entry.icon_id);
@@ -311,4 +350,77 @@ fn uninstall_macos_shortcuts(_entries: &[ShortcutEntry]) -> Result<usize, String
         return Ok(count);
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use octoking_core::{IconId, ModuleCategory};
+
+    #[test]
+    fn build_entries_includes_master_and_modules() {
+        let modules = vec![
+            ModuleMeta {
+                id: "notepad",
+                name: "OctoKing Notepad",
+                description: "Classic multi-tab plain-text editor",
+                category: ModuleCategory::Accessories,
+                icon: IconId::Notepad,
+                default_size: [720.0, 520.0],
+                supported_extensions: &["txt"],
+            },
+            ModuleMeta {
+                id: "reader",
+                name: "OctoKing Reader",
+                description: "Classic rich-text ebook & document reader",
+                category: ModuleCategory::Documents,
+                icon: IconId::File,
+                default_size: [760.0, 620.0],
+                supported_extensions: &["epub", "md", "txt"],
+            },
+        ];
+
+        let entries = build_entries(&modules);
+        assert_eq!(entries.len(), 3);
+
+        assert_eq!(entries[0].file_stem, "OctoKing");
+        assert_eq!(entries[0].display_name, "OctoKing");
+        assert_eq!(entries[0].args, "");
+        assert_eq!(entries[0].icon_id, "octopus");
+
+        assert_eq!(entries[1].file_stem, "OctoKing Notepad");
+        assert_eq!(entries[1].args, "--module notepad");
+        assert_eq!(entries[1].icon_id, "notepad");
+
+        assert_eq!(entries[2].file_stem, "OctoKing Reader");
+        assert_eq!(entries[2].args, "--module reader");
+        assert_eq!(entries[2].icon_id, "reader");
+    }
+
+    #[test]
+    fn windows_start_menu_and_desktop_helpers_use_octoking_folder() {
+        let appdata = Path::new(r"C:\Users\Example\AppData\Roaming");
+        let start_menu = windows_start_menu_dir(appdata);
+        assert_eq!(
+            start_menu,
+            appdata
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("OctoKing")
+        );
+        assert_eq!(
+            start_menu.file_name().and_then(|n| n.to_str()),
+            Some("OctoKing")
+        );
+
+        let desktop = Path::new(r"C:\Users\Example\Desktop");
+        let desktop_folder = windows_desktop_folder(desktop);
+        assert_eq!(desktop_folder, desktop.join("OctoKing"));
+        assert_eq!(
+            desktop_folder.file_name().and_then(|n| n.to_str()),
+            Some("OctoKing")
+        );
+    }
 }

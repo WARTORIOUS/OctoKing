@@ -9,7 +9,7 @@ octoking/
 ├── Cargo.toml                      # Workspace + root binary `octoking`
 ├── src/
 │   ├── main.rs                     # CLI routing, IPC handoff, registry setup, eframe launch
-│   └── shortcuts.rs                # Cross-platform Start Menu (.lnk / .desktop / .command) installer
+│   └── shortcuts.rs                # Cross-platform Start Menu & Desktop\OctoKing folder shortcut installer
 ├── crates/
 │   ├── octoking-core/              # Central engine, OctoModule trait, ModuleRegistry, Services, CLI, IPC
 │   ├── octoking-ui/                # Classic '98 theme, bevel widgets, pixel icons, Shell, Taskbar, Credits
@@ -24,13 +24,19 @@ octoking/
 │   ├── octoking-mod-image-viewer/  # Image viewer with slideshow, zoom/pan, crop, & LUT controls (id: "image-viewer")
 │   ├── octoking-mod-archive/       # ZIP archive browser, safe extractor, quick-view, & creator (id: "archive")
 │   ├── octoking-mod-player/        # Winamp-inspired music & video player + EQ + playlists (id: "player")
-│   └── octoking-mod-programs/      # Get Additional Programs catalogue for PasteKing & SpeakKing (id: "programs")
+│   ├── octoking-mod-programs/      # Get Additional Programs catalogue for PasteKing & SpeakKing (id: "programs")
+│   ├── octoking-mod-minesweeper/   # Classic mine-sweeping logic game (id: "minesweeper")
+│   ├── octoking-mod-solitaire/     # Classic Klondike card solitaire (id: "solitaire")
+│   ├── octoking-mod-sudoku/        # 9x9 unique-solution Sudoku, daily & custom puzzles (id: "sudoku")
+│   ├── octoking-mod-puzzles/       # Tim's Puzzle Box: Picross, Codebreaker & Riddle Vault (id: "puzzles")
+│   ├── octoking-mod-chess/         # Classic chess via cozy-chess vs Purple Octopus AI (id: "chess")
+│   └── octoking-mod-reader/        # Rich-text ebook & document reader + embedded Book of Jules (id: "reader")
 ├── assets/icons/                   # Original pixel-art multi-res .ico & .png icons
 ├── licenses/                       # Third-party license notices (LGPLv2.1+ notice & upstream VLC COPYING/AUTHORS)
 └── packaging/
     ├── generate_icons.py           # Procedural icon generator
     ├── stage_vlc_runtime.ps1       # Stages isolated GUI-free media_engine/vlc/ runtime
-    └── octoking_setup.iss          # Inno Setup installer creating Start Menu "OctoKing" shortcuts
+    └── octoking_setup.iss          # Inno Setup installer creating tidy OctoKing Start Menu & optional Desktop folders
 ```
 
 ## Module Contract: Inputs & Outputs

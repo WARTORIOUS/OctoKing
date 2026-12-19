@@ -22,6 +22,10 @@ use octoking_ui::{
 };
 use serde::{Deserialize, Serialize};
 
+mod file_assoc;
+mod visualizers;
+use visualizers::{VisPreset, VisRenderState};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 enum RepeatMode {
     #[default]
@@ -83,6 +87,10 @@ struct PlayerPrefs {
     eq: Option<EqSettings>,
     backend: Option<BackendPreference>,
     history: Option<Vec<PlaylistEntry>>,
+    #[serde(default)]
+    vis_preset: Option<VisPreset>,
+    #[serde(default)]
+    vis_auto_cycle: Option<bool>,
 }
 
 struct ConvertDialogState {
@@ -142,6 +150,9 @@ pub struct PlayerModule {
     remaining_time_mode: bool,
     vis_mode: VisualizerMode,
     vis_peaks: [f32; 16],
+    vis_preset: VisPreset,
+    vis_auto_cycle: bool,
+    vis_state: VisRenderState,
     marquee_phase: f32,
 
     seek_dragging: bool,
@@ -151,6 +162,9 @@ pub struct PlayerModule {
     url_dialog_open: bool,
     url_input: String,
     licenses_dialog_open: bool,
+    default_player_dialog_open: bool,
+    default_player_registered: bool,
+    default_player_status: String,
     convert: ConvertDialogState,
     status_note: String,
 }
@@ -182,7 +196,7 @@ impl PlayerModule {
             aspect: AspectRatio::Auto,
             show_eq: true,
             show_playlist: true,
-            show_video: false,
+            show_video: true,
             fullscreen: false,
             video_fullscreen: false,
             fs_restore_window_fs: false,
@@ -191,6 +205,9 @@ impl PlayerModule {
             remaining_time_mode: false,
             vis_mode: VisualizerMode::Spectrum,
             vis_peaks: [0.0; 16],
+            vis_preset: VisPreset::default(),
+            vis_auto_cycle: false,
+            vis_state: VisRenderState::new(),
             marquee_phase: 0.0,
             seek_dragging: false,
             seek_preview_secs: 0.0,
@@ -198,6 +215,9 @@ impl PlayerModule {
             url_dialog_open: false,
             url_input: "https://".to_string(),
             licenses_dialog_open: false,
+            default_player_dialog_open: false,
+            default_player_registered: false,
+            default_player_status: String::new(),
             convert: ConvertDialogState::default(),
             status_note: "Ready — open an MP3, FLAC, WAV, or video file".to_string(),
         }
@@ -235,6 +255,12 @@ impl PlayerModule {
             }
             if let Some(hist) = prefs.history {
                 self.history = hist;
+            }
+            if let Some(vp) = prefs.vis_preset {
+                self.vis_preset = vp;
+            }
+            if let Some(ac) = prefs.vis_auto_cycle {
+                self.vis_auto_cycle = ac;
             }
         }
         self.ensure_backend();
@@ -282,6 +308,8 @@ impl PlayerModule {
             eq: Some(self.eq.clone()),
             backend: Some(self.backend_pref),
             history: Some(self.history.iter().take(40).cloned().collect()),
+            vis_preset: Some(self.vis_preset),
+            vis_auto_cycle: Some(self.vis_auto_cycle),
         };
         let _ = ctx.settings.set_module_pref("player", &prefs);
         let _ = ctx.settings.save();
@@ -297,12 +325,21 @@ impl PlayerModule {
         self.save_prefs(ctx);
     }
 
+    fn stop_playback(&mut self) {
+        if let Some(b) = self.backend.as_mut() {
+            b.stop();
+        }
+        self.video_texture = None;
+    }
+
     fn play_index(&mut self, idx: usize, ctx: &mut ServiceContext) {
         let Some(entry) = self.playlist.get(idx).cloned() else {
             return;
         };
         self.ensure_backend();
         self.current_index = Some(idx);
+        // Clear any stale video texture so switching to audio shows the live visualizer immediately.
+        self.video_texture = None;
 
         if !entry.is_url && octoking_media::is_video_extension(
             Path::new(&entry.target)
@@ -314,11 +351,18 @@ impl PlayerModule {
         }
 
         let res = if let Some(backend) = self.backend.as_mut() {
-            if entry.is_url {
+            let open_res = if entry.is_url {
                 backend.open_url(&entry.target)
             } else {
                 backend.open_path(Path::new(&entry.target))
+            };
+            if open_res.is_ok() {
+                backend.set_volume(self.volume);
+                backend.set_muted(self.muted);
+                let _ = backend.set_rate(self.rate);
+                backend.set_eq(&self.eq);
             }
+            open_res
         } else {
             Err("Media backend unavailable".to_string())
         };
@@ -399,8 +443,8 @@ impl PlayerModule {
     fn step_next(&mut self, manual: bool, ctx: &mut ServiceContext) {
         if let Some(next_idx) = self.next_track_index(manual) {
             self.play_index(next_idx, ctx);
-        } else if let Some(b) = self.backend.as_mut() {
-            b.stop();
+        } else {
+            self.stop_playback();
         }
     }
 
@@ -450,7 +494,7 @@ impl PlayerModule {
                 }
             }
 
-            // Smooth Winamp peak caps
+            // Smooth Winamp peak caps & stage visualizer state
             let levels = b.spectrum_levels();
             for (peak, &lvl) in self.vis_peaks.iter_mut().zip(levels.iter()) {
                 if lvl >= *peak {
@@ -460,6 +504,22 @@ impl PlayerModule {
                 }
             }
         }
+
+        let dt = ctx.egui_ctx.input(|i| i.unstable_dt).clamp(0.0, 0.1);
+        let (vis_levels, vis_wave, vis_bands) = self
+            .backend
+            .as_ref()
+            .map(|b| (b.spectrum_levels(), b.waveform_samples(), b.band_energies()))
+            .unwrap_or(([0.0; 16], [0.0; 64], (0.0, 0.0, 0.0)));
+        self.vis_state.update(
+            dt,
+            self.snapshot.is_playing,
+            vis_levels,
+            vis_wave,
+            vis_bands,
+            self.vis_auto_cycle,
+            &mut self.vis_preset,
+        );
 
         if self.snapshot.is_ended {
             self.step_next(false, ctx);
@@ -491,6 +551,8 @@ impl PlayerModule {
         if self.snapshot.is_playing || self.convert.rx.is_some() {
             self.marquee_phase += 0.03;
             ctx.egui_ctx.request_repaint_after(Duration::from_millis(33));
+        } else if self.show_video || self.video_fullscreen {
+            ctx.egui_ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 
@@ -501,6 +563,7 @@ impl PlayerModule {
         let mut open_req = false;
         let mut toggle_play = false;
         let mut toggle_vfs = false;
+        let mut cycle_vis = false;
         let mut toggle_window_fs = false;
         let mut exit_window_fs = false;
 
@@ -510,6 +573,9 @@ impl PlayerModule {
             }
             if i.consume_key(Modifiers::NONE, Key::Space) {
                 toggle_play = true;
+            }
+            if i.consume_key(Modifiers::NONE, Key::V) {
+                cycle_vis = true;
             }
             if i.consume_key(Modifiers::SHIFT, Key::F) {
                 toggle_window_fs = true;
@@ -527,6 +593,10 @@ impl PlayerModule {
         }
         if toggle_play {
             self.toggle_play_pause(ctx);
+        }
+        if cycle_vis {
+            self.vis_preset = self.vis_preset.next();
+            self.save_prefs(ctx);
         }
         if toggle_vfs {
             let egui_ctx = ui.ctx().clone();
@@ -615,9 +685,7 @@ impl PlayerModule {
                 }
                 if ui.button("Stop").clicked() {
                     ui.close_menu();
-                    if let Some(b) = self.backend.as_mut() {
-                        b.stop();
-                    }
+                    self.stop_playback();
                 }
                 if ui.button("Previous Track").clicked() {
                     ui.close_menu();
@@ -653,12 +721,12 @@ impl PlayerModule {
                 });
             });
 
-            ui.menu_button("Video", |ui| {
-                if ui.checkbox(&mut self.show_video, "Show Video Viewport").clicked() {
+            ui.menu_button("Video & Visuals", |ui| {
+                if ui.checkbox(&mut self.show_video, "Show Video / Visualizer Stage").clicked() {
                     ui.close_menu();
                     self.save_prefs(ctx);
                 }
-                if ui.button("Video Fullscreen (Video Only)   F").clicked() {
+                if ui.button("Stage / Video Fullscreen   F").clicked() {
                     ui.close_menu();
                     let egui_ctx = ui.ctx().clone();
                     self.set_video_fullscreen(!self.video_fullscreen, &egui_ctx);
@@ -669,6 +737,26 @@ impl PlayerModule {
                     ui.ctx()
                         .send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
                 }
+                ui.menu_button("Visualization", |ui| {
+                    for &preset in VisPreset::ALL {
+                        if ui
+                            .selectable_label(self.vis_preset == preset, preset.label())
+                            .clicked()
+                        {
+                            self.vis_preset = preset;
+                            self.save_prefs(ctx);
+                            ui.close_menu();
+                        }
+                    }
+                    classic_separator(ui);
+                    if ui
+                        .checkbox(&mut self.vis_auto_cycle, "Auto-Cycle (30s)")
+                        .clicked()
+                    {
+                        self.save_prefs(ctx);
+                        ui.close_menu();
+                    }
+                });
                 ui.menu_button("Aspect Ratio", |ui| {
                     for ar in AspectRatio::ALL {
                         if ui.selectable_label(self.aspect == *ar, ar.label()).clicked() {
@@ -752,6 +840,13 @@ impl PlayerModule {
                             }
                         }
                     }
+                }
+                classic_separator(ui);
+                if ui.button("Set as Default Music Player...").clicked() {
+                    ui.close_menu();
+                    self.default_player_registered = file_assoc::is_registered();
+                    self.default_player_status.clear();
+                    self.default_player_dialog_open = true;
                 }
             });
 
@@ -1012,9 +1107,7 @@ impl PlayerModule {
                     }
                 }
                 if classic_button(ui, "[]").on_hover_text("Stop").clicked() {
-                    if let Some(b) = self.backend.as_mut() {
-                        b.stop();
-                    }
+                    self.stop_playback();
                 }
                 if classic_button(ui, ">|").on_hover_text("Next Track").clicked() {
                     self.step_next(true, ctx);
@@ -1062,18 +1155,56 @@ impl PlayerModule {
                     self.show_playlist = !self.show_playlist;
                     self.save_prefs(ctx);
                 }
-                if classic_toggle_button(ui, "VID", self.show_video).clicked() {
+                if classic_toggle_button(ui, "VID", self.show_video)
+                    .on_hover_text("Show / hide Video & Visualizer Stage")
+                    .clicked()
+                {
                     self.show_video = !self.show_video;
                     self.save_prefs(ctx);
                 }
-                if classic_button(ui, "Video FS")
-                    .on_hover_text("Make video full screen (F). Press Esc or double-click video to exit.")
+                if classic_button(ui, "Full (F)")
+                    .on_hover_text("Stage / Video Fullscreen (F). Press Esc or double-click to exit.")
                     .clicked()
                 {
                     let egui_ctx = ctx.egui_ctx.clone();
                     self.set_video_fullscreen(!self.video_fullscreen, &egui_ctx);
                 }
             });
+        });
+    }
+
+    fn stage_caption(&self) -> String {
+        if let Some(entry) = self.current_index.and_then(|i| self.playlist.get(i)) {
+            if self.snapshot.is_paused {
+                format!("Paused — {}", entry.title)
+            } else {
+                format!("Ready — {}  (V: switch visual)", entry.title)
+            }
+        } else {
+            format!("{} — Ready  (Press V to switch visual)", self.vis_preset.label())
+        }
+    }
+
+    fn render_vis_context_menu(&mut self, ui: &mut Ui, ctx: &mut ServiceContext) {
+        ui.menu_button("Visualization", |ui| {
+            for &preset in VisPreset::ALL {
+                if ui
+                    .selectable_label(self.vis_preset == preset, preset.label())
+                    .clicked()
+                {
+                    self.vis_preset = preset;
+                    self.save_prefs(ctx);
+                    ui.close_menu();
+                }
+            }
+            classic_separator(ui);
+            if ui
+                .checkbox(&mut self.vis_auto_cycle, "Auto-Cycle (30s)")
+                .clicked()
+            {
+                self.save_prefs(ctx);
+                ui.close_menu();
+            }
         });
     }
 
@@ -1106,16 +1237,13 @@ impl PlayerModule {
                     Color32::WHITE,
                 );
             } else {
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    if self.backend.as_ref().is_some_and(|b| b.supports_video()) {
-                        "Video Viewport Ready (Play a video or double-click for Video Fullscreen)"
-                    } else {
-                        "Video playback requires libVLC (Built-In Audio Engine active)"
-                    },
-                    FontId::proportional(12.0),
-                    Color32::from_rgb(160, 160, 160),
+                let caption = self.stage_caption();
+                self.vis_state.render(
+                    ui.painter(),
+                    rect,
+                    self.vis_preset,
+                    self.snapshot.is_playing,
+                    &caption,
                 );
             }
             let pointer_in_pane = ui
@@ -1123,28 +1251,43 @@ impl PlayerModule {
                 .pointer_hover_pos()
                 .is_some_and(|p| rect.contains(p));
             let mut enter_fs = resp.double_clicked();
+            let mut save_prefs = false;
             if resp.hovered() || pointer_in_pane || self.video_texture.is_none() {
-                let overlay_rect = Rect::from_min_size(
-                    Pos2::new(
-                        (rect.right() - 148.0).max(rect.left() + 4.0),
-                        (rect.bottom() - 28.0).max(rect.top() + 4.0),
-                    ),
-                    Vec2::new(142.0, 22.0),
+                let overlay_rect = Rect::from_min_max(
+                    Pos2::new(rect.left() + 6.0, (rect.bottom() - 28.0).max(rect.top() + 4.0)),
+                    Pos2::new(rect.right() - 6.0, (rect.bottom() - 4.0).max(rect.top() + 26.0)),
                 );
                 ui.allocate_new_ui(
                     egui::UiBuilder::new().max_rect(overlay_rect),
                     |ui| {
-                        if classic_button(ui, "Video Fullscreen (F)")
-                            .on_hover_text("Expand video cleanly to fill the screen (F)")
-                            .clicked()
-                        {
-                            enter_fs = true;
-                        }
+                        ui.horizontal(|ui| {
+                            if self.video_texture.is_none() {
+                                let vis_lbl = format!("Vis: {}", self.vis_preset.label());
+                                if classic_button(ui, &vis_lbl)
+                                    .on_hover_text("Cycle visualizer preset (V)")
+                                    .clicked()
+                                {
+                                    self.vis_preset = self.vis_preset.next();
+                                    save_prefs = true;
+                                }
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if classic_button(ui, "Fullscreen (F)")
+                                    .on_hover_text("Expand stage cleanly to fill the screen (F)")
+                                    .clicked()
+                                {
+                                    enter_fs = true;
+                                }
+                            });
+                        });
                     },
                 );
             }
+            if save_prefs {
+                self.save_prefs(ctx);
+            }
             resp.context_menu(|ui| {
-                if ui.button("Video Fullscreen (Video Only)   F").clicked() {
+                if ui.button("Stage / Video Fullscreen   F").clicked() {
                     enter_fs = true;
                     ui.close_menu();
                 }
@@ -1152,6 +1295,7 @@ impl PlayerModule {
                     self.toggle_play_pause(ctx);
                     ui.close_menu();
                 }
+                self.render_vis_context_menu(ui, ctx);
                 ui.menu_button("Aspect Ratio", |ui| {
                     for ar in AspectRatio::ALL {
                         if ui.selectable_label(self.aspect == *ar, ar.label()).clicked() {
@@ -1260,12 +1404,13 @@ impl PlayerModule {
                         Color32::WHITE,
                     );
                 } else {
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        "No video to show (play a video file, or press Esc to exit)",
-                        FontId::proportional(16.0),
-                        Color32::from_rgb(170, 170, 170),
+                    let caption = self.stage_caption();
+                    self.vis_state.render(
+                        ui.painter(),
+                        rect,
+                        self.vis_preset,
+                        self.snapshot.is_playing,
+                        &caption,
                     );
                 }
 
@@ -1282,7 +1427,7 @@ impl PlayerModule {
                     exit = true;
                 }
                 resp.context_menu(|ui| {
-                    if ui.button("Exit Video Fullscreen   Esc").clicked() {
+                    if ui.button("Exit Fullscreen   Esc").clicked() {
                         exit = true;
                         ui.close_menu();
                     }
@@ -1290,6 +1435,7 @@ impl PlayerModule {
                         self.toggle_play_pause(ctx);
                         ui.close_menu();
                     }
+                    self.render_vis_context_menu(ui, ctx);
                     ui.menu_button("Aspect Ratio", |ui| {
                         for ar in AspectRatio::ALL {
                             if ui.selectable_label(self.aspect == *ar, ar.label()).clicked() {
@@ -1343,7 +1489,7 @@ impl PlayerModule {
                             }
                             ui.label(RichText::new(format_mm_ss(dur)).monospace().color(Color32::WHITE));
                         });
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             if classic_button(ui, "|<").on_hover_text("Previous").clicked() {
                                 self.step_prev(ctx);
@@ -1370,19 +1516,37 @@ impl PlayerModule {
                                     b.set_muted(self.muted);
                                 }
                             }
-                            let ar_label = format!("Aspect: {}", self.aspect.label());
-                            if classic_button(ui, &ar_label)
-                                .on_hover_text("Cycle video aspect ratio")
-                                .clicked()
-                            {
-                                let idx = AspectRatio::ALL
-                                    .iter()
-                                    .position(|a| *a == self.aspect)
-                                    .unwrap_or(0);
-                                let next_ar = AspectRatio::ALL[(idx + 1) % AspectRatio::ALL.len()];
-                                self.aspect = next_ar;
-                                if let Some(b) = self.backend.as_mut() {
-                                    b.set_aspect_ratio(next_ar);
+                            if self.video_texture.is_none() {
+                                let vis_lbl = format!("Vis: {}", self.vis_preset.label());
+                                if classic_button(ui, &vis_lbl)
+                                    .on_hover_text("Cycle visualizer preset (V)")
+                                    .clicked()
+                                {
+                                    self.vis_preset = self.vis_preset.next();
+                                    self.save_prefs(ctx);
+                                }
+                                if classic_toggle_button(ui, "Auto-Cycle", self.vis_auto_cycle)
+                                    .on_hover_text("Automatically cycle visualizers every 30 seconds")
+                                    .clicked()
+                                {
+                                    self.vis_auto_cycle = !self.vis_auto_cycle;
+                                    self.save_prefs(ctx);
+                                }
+                            } else {
+                                let ar_label = format!("Aspect: {}", self.aspect.label());
+                                if classic_button(ui, &ar_label)
+                                    .on_hover_text("Cycle video aspect ratio")
+                                    .clicked()
+                                {
+                                    let idx = AspectRatio::ALL
+                                        .iter()
+                                        .position(|a| *a == self.aspect)
+                                        .unwrap_or(0);
+                                    let next_ar = AspectRatio::ALL[(idx + 1) % AspectRatio::ALL.len()];
+                                    self.aspect = next_ar;
+                                    if let Some(b) = self.backend.as_mut() {
+                                        b.set_aspect_ratio(next_ar);
+                                    }
                                 }
                             }
                             if classic_button(ui, "Exit Full Screen (Esc)").clicked() {
@@ -1812,6 +1976,141 @@ impl PlayerModule {
                 self.licenses_dialog_open = false;
             }
         }
+
+        if self.default_player_dialog_open {
+            let mut open = self.default_player_dialog_open;
+            let mut action_register_open = false;
+            let mut action_register_only = false;
+            let mut action_unregister = false;
+            egui::Window::new("Set as Default Music Player")
+                .id(base_id.with("player_default_assoc_dlg"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(450.0)
+                .order(Order::Foreground)
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(egui_ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    ui.label(
+                        "Register OctoKing Media Player per-user (no administrator prompt required) \
+                         so opening these audio & playlist files launches the standalone player:",
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(file_assoc::AUDIO_EXTENSIONS.join(", "))
+                            .monospace()
+                            .small(),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Launch command: --module player --open \"%1\"")
+                            .small()
+                            .color(active_palette(ui.ctx()).text_muted),
+                    );
+                    ui.add_space(6.0);
+                    classic_separator(ui);
+                    ui.add_space(6.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Status:").strong());
+                        if self.default_player_registered {
+                            ui.label(
+                                RichText::new("Registered")
+                                    .strong()
+                                    .color(Color32::from_rgb(32, 148, 62)),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new("Not registered")
+                                    .strong()
+                                    .color(Color32::from_rgb(180, 112, 24)),
+                            );
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "On Windows 10/11, click \"Register & Open Default Apps\" to register \
+                             OctoKing and open Settings so you can select OctoKing Media Player as \
+                             your default music player.",
+                        )
+                        .small(),
+                    );
+
+                    if !self.default_player_status.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(&self.default_player_status).small());
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if classic_button(ui, "Register & Open Default Apps").clicked() {
+                            action_register_open = true;
+                        }
+                        if classic_button(ui, "Register Only").clicked() {
+                            action_register_only = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                self.default_player_registered,
+                                egui::Button::new("Remove Registration"),
+                            )
+                            .clicked()
+                        {
+                            action_unregister = true;
+                        }
+                        if classic_button(ui, "Close").clicked() {
+                            self.default_player_dialog_open = false;
+                        }
+                    });
+                });
+            if !open {
+                self.default_player_dialog_open = false;
+            }
+            if action_register_open || action_register_only {
+                match file_assoc::register_default_music_player() {
+                    Ok(msg) => {
+                        self.default_player_registered = file_assoc::is_registered();
+                        if action_register_open {
+                            match file_assoc::open_default_apps_settings() {
+                                Ok(()) => {
+                                    let combined = format!("{msg} Opened Windows Default Apps.");
+                                    self.default_player_status = combined.clone();
+                                    ctx.notify_info(combined);
+                                }
+                                Err(err) => {
+                                    let combined = format!("{msg} ({err})");
+                                    self.default_player_status = combined.clone();
+                                    ctx.notify_error(combined);
+                                }
+                            }
+                        } else {
+                            self.default_player_status = msg.clone();
+                            ctx.notify_info(msg);
+                        }
+                    }
+                    Err(err) => {
+                        self.default_player_status = err.clone();
+                        ctx.notify_error(err);
+                    }
+                }
+            }
+            if action_unregister {
+                match file_assoc::unregister_default_music_player() {
+                    Ok(msg) => {
+                        self.default_player_registered = file_assoc::is_registered();
+                        self.default_player_status = msg.clone();
+                        ctx.notify_info(msg);
+                    }
+                    Err(err) => {
+                        self.default_player_status = err.clone();
+                        ctx.notify_error(err);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1989,7 +2288,7 @@ mod tests {
         let mut p = PlayerModule::new();
         let egui_ctx = egui::Context::default();
         assert!(!p.video_fullscreen);
-        assert!(!p.show_video);
+        assert!(p.show_video);
 
         // Entering from windowed mode: shows video pane and remembers restore=false
         p.set_video_fullscreen(true, &egui_ctx);
@@ -2011,5 +2310,26 @@ mod tests {
         p.set_video_fullscreen(false, &egui_ctx);
         assert!(!p.video_fullscreen);
         assert!(p.fullscreen);
+    }
+
+    #[test]
+    fn player_prefs_backward_compat_empty_json() {
+        let prefs: PlayerPrefs = serde_json::from_str("{}").expect("deserialize empty prefs");
+        assert!(prefs.volume.is_none());
+        assert!(prefs.show_video.is_none());
+        assert!(prefs.vis_preset.is_none());
+        assert!(prefs.vis_auto_cycle.is_none());
+    }
+
+    #[test]
+    fn player_prefs_round_trip_preserves_150_percent_volume() {
+        let original = PlayerPrefs {
+            volume: Some(1.5),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&original).expect("serialize player prefs");
+        let loaded: PlayerPrefs = serde_json::from_str(&json).expect("deserialize player prefs");
+        let clamped = loaded.volume.expect("volume present").clamp(0.0, 1.5);
+        assert!((clamped - 1.5).abs() < 1e-6);
     }
 }

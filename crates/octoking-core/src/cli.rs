@@ -99,7 +99,7 @@ impl CliArgs {
              octoking [OPTIONS] [FILE]\n\
          \n\
          OPTIONS:\n\
-             --module, --app <ID>     Launch a specific module (notepad, paint, search, calculator, explorer, sound, image-viewer, archive)\n\
+             --module, --app <ID>     Launch a specific module (notepad, paint, search, calculator, explorer, sound, image-viewer, archive, player, programs, minesweeper, solitaire, sudoku, puzzles, chess, reader)\n\
              --open <PATH>            Open a file in the target or matching module\n\
              --in-desktop             Open module inside the Classic '98 Desktop Hub\n\
              --new-instance           Start a separate instance instead of forwarding via IPC\n\
@@ -119,6 +119,7 @@ pub fn normalize_module_alias(raw: &str) -> String {
         "sound-recorder" | "recorder" => "sound".to_string(),
         "viewer" => "image-viewer".to_string(),
         "zip" => "archive".to_string(),
+        "book" | "ebook" | "book-reader" => "reader".to_string(),
         _ => trimmed,
     }
 }

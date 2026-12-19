@@ -47,3 +47,4 @@ All linked Rust crates use permissive open-source licenses (`MIT` / `Apache-2.0`
 | `symphonia` (`0.5`) | Pure-Rust audio decode (MP3, FLAC, OGG, AAC/M4A, WAV) | `MPL-2.0` |
 | `zip` (`2`) | Pure-Rust ZIP archive inspection & creation | `MIT` |
 | `libloading` (`0.8`) | Runtime dynamic library loading (`libvlc`) | `ISC` |
+| `cozy-chess` (`0.3`) | High-performance pure-Rust chess move generation & rules | `MIT` |

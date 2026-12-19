@@ -1,5 +1,88 @@
 # Changelog — OctoKing
 
+## v0.10.0 (2026-12-19)
+
+### New Tentacle #16: OctoKing Reader (`crates/octoking-mod-reader/`, `--module reader`)
+- **Embedded Verbatim *The Book of Jules* (`assets/book_of_jules.md`, 51,754 bytes)**: Included via `include_str!` and loaded automatically on open with `File -> Open Default: The Book of Jules` and a `Book of Jules` toolbar button to return anytime.
+- **Zero-New-Crate Multi-Format Rich-Text Parser (`src/parser.rs`)**: Supports **Markdown** (`.md`/`.markdown`, split-paren heading joining, inline bold/italic/code, links & autolinks, blockquotes, fenced code blocks, lists, dividers), **Plain Text** (`.txt`/`.log`), pure-Rust **RTF** (`.rtf`), pure-Rust **HTML** (`.html`/`.htm` with entity decoding & script/style/head stripping), and **EPUB** (`.epub` via workspace `zip`), plus `find_matches` and `to_plain_text()` export.
+- **4 Reading Themes & Classic '98 Reader UI (`src/themes.rs`, `src/lib.rs`)**: Added `Classic Paper` (default), `Warm Sepia`, `Midnight Ink`, and `Classic '98`; `File`/`View`/`Navigate`/`Help` menus; font size (`11–28pt`), **Line Spacing** (`Normal 1.0x` / `1.5x` / `Double 2.0x` for all text line heights), **New-Line / Paragraph Spacing** (`Normal 1.0x` / `1.5x` / `Double 2.0x` for explicit `\n` breaks, paragraph gaps, and heading spacing — available in both `View` menu and toolbar `Lines:` / `Para:` cycle buttons, shown in status bar as `L:`/`P:`), column width (`Narrow`/`Comfort`/`Wide`), and monospace body toggles; collapsible **Contents & Bookmarks** sidebar; **`Ctrl+F` Find in Book** bar with highlights & `N / M matches`; `egui::text::LayoutJob` typography with clickable links; foreground **About The Book of Jules & Memorial** archival modal (noting speculative philosophical writing and linking to archival PDF/web records); status bar (`title`, active chapter, word count & read time, scroll %, theme/font/spacing); and `"reader"` persistence (`#[serde(default)]`).
+- **Live OpenGL QA Fix**: Caught and fixed a horizontal `egui::Frame` inheritance bug in `render_reader_page` by wrapping the inner page body in `ui.vertical(...)`, adding full-width quote/code frames, and guarding active TOC index at scroll offset `0.0`.
+- **Core & Pixel-Art Icon**: Added `IconId::Reader`, CLI aliases (`book`, `ebook`, `book-reader`), updated `CliArgs::help_text()`, and generated matching open-book `assets/icons/reader.ico` (2,070 bytes) and `assets/icons/reader_64.png` (276 bytes).
+
+### Media Player 150% Volume Sync Fix (`crates/octoking-media/`, `crates/octoking-mod-player/`)
+- **Continuous `libVLC` Volume & Mute Sync (`vlc_backend.rs`)**: Dynamically loads optional `libvlc_audio_get_volume` / `libvlc_audio_get_mute`, adds pure testable `evaluate_volume_sync(...)` (`NotReady` / `NeedsApply` / `Synced`), arms sync on `open_path`, `open_url`, `play`, `set_volume`, `set_muted`, and `select_audio_track`, and continuously detects & corrects volume drift (`> 1`) or mute mismatch during `Buffering`/`Playing` (`st == 2 || st == 3`). Clamps visualizer analyzed gain to `0.0..=1.5`.
+- **Track-Load Re-Apply & Native Backend Guards (`octoking-mod-player/src/lib.rs`, `native_backend.rs`)**: Explicitly re-applies `set_volume`, `set_muted`, `set_rate`, and `set_eq` right after `open_path`/`open_url` in `PlayerModule::play_index()`, with early-return no-op guards in `NativeAudioBackend` to avoid redundant audio stream restarts. Verified via unit tests (`volume_150_amplifies_buffer_and_persists_across_tracks`, `player_prefs_round_trip_preserves_150_percent_volume`, and `evaluate_volume_sync` cases).
+
+### Tidy `OctoKing` Start Menu & Desktop Shortcut Folders (`packaging/octoking_setup.iss`, `src/shortcuts.rs`)
+- **Inno Setup Installer**: Bumped to `0.10.0`, enabled program group selection (`DisableProgramGroupPage=no`, `AlwaysShowGroupOnReadyPage=yes`), added `[Dirs]` and `[UninstallDelete]` (`dirifempty`), added **OctoKing Reader** to `{group}`, and moved all 17 optional `{autodesktop}` shortcuts cleanly inside `{autodesktop}\OctoKing\`.
+- **`--install-shortcuts` / `--uninstall-shortcuts`**: Extracted `windows_start_menu_dir` and `windows_desktop_folder` helpers placing Windows and Linux Desktop shortcuts inside `<Desktop>/OctoKing/` (while still cleaning up any legacy loose desktop shortcuts on uninstall), with unit tests in `src/shortcuts.rs`.
+
+### Packaging & Verification
+- `cargo test --workspace`: **170 / 170 tests passed** (`0` failed, `0` ignored): `octoking` (2), `octoking-audio` (5), `octoking-core` (5), `octoking-media` (14), `octoking-mod-archive` (3), `octoking-mod-calc` (5), `octoking-mod-chess` (8), `octoking-mod-explorer` (11), `octoking-mod-image-viewer` (6), `octoking-mod-minesweeper` (11), `octoking-mod-notepad` (4), `octoking-mod-paint` (12), `octoking-mod-player` (11), `octoking-mod-programs` (3), `octoking-mod-puzzles` (7), `octoking-mod-reader` (8), `octoking-mod-search` (14), `octoking-mod-solitaire` (6), `octoking-mod-sound` (6), `octoking-mod-sudoku` (12), `octoking-ui` (17).
+- `cargo clippy -p octoking-mod-reader --all-targets --no-deps -- -D warnings`: **exit 0, 0 warnings**; `cargo clippy --workspace --all-targets --no-deps`: **exit 0, 0 errors**.
+- Stripped release binary (`octoking.exe`): **16,910,336 bytes** (`16.13 MiB`).
+- Inno Setup installer (`OctoKing_Setup_v0.10.0.exe`): **6,189,416 bytes** (`5.90 MiB`).
+- Verified live OpenGL rendered UI across Standalone **OctoKing Reader** (*The Book of Jules*, TOC, quote cards, links, status bar) and the 16-icon **Desktop Hub** (including the open-book **OctoKing Reader** icon).
+
+## v0.9.0 (2026-12-19)
+
+### Desktop Hub Z-Order Fix & Window Polish (`crates/octoking-ui/src/shell.rs`)
+- **Click-Behind-to-Front Z-Order Fix**: Replaced multi-window `sync_window_z_order` calls (which put every visible window into `egui`'s `wants_to_be_on_top` set with equal sort keys) with a `pending_move_to_top: VecDeque<u64>` queue flushed **at most one visible window per frame** after rendering both taskbar and windows. Verified via headless `egui::Context::run` (`0.31.1`) unit tests confirming clicking a window behind another brings it cleanly to the top of `Order::Middle` and clicking back returns focus.
+- **Cleaner 4-Button Internal Window Titlebar**: Removed the internal `'T'` pin button (`pinned_internal`, `toggle_internal_pin`, `pin_rect`) from Desktop Hub internal windows for a clean classic `[ ^ | _ | □ | X ]` titlebar (`Pop Out`, `Minimize`, `Maximize`, `Close`). Taskbar OS-level **Pin Top** (`WindowLevel::AlwaysOnTop`) and Start Menu pushpins remain intact.
+- **Window Management, Clamping, Start Menu & Icon Wrapping**: Added **Cascade Windows**, **Tile Windows**, and **Show Desktop (Minimize All)** to the Desktop right-click menu, **`Ctrl+Tab` / `Ctrl+Shift+Tab`** keyboard window cycling (in stable creation order), centralized `clamp_window_rect` keeping drag handles visible during drag/resize/viewport/F11 transitions, Start Menu dismissal (`Esc`, click outside, right-click desktop, opening Credits), and overlap-free desktop icon wrapping (`ICON_STEP_Y`).
+
+### Real Audio-Reactive Analyzer (`crates/octoking-media/`)
+- **Pure-Rust Radix-2 FFT + Waveform Analyzer (`src/analyzer.rs`, zero new crates)**: Added `AudioVisFrame`, `analyze_mono_window(samples, sample_rate)` (Hann-windowed radix-2 FFT mapped to 16 log-spaced bands `45 Hz`–`12000 Hz`, `-60..0 dB` normalization, peak-preserving 64-sample signed waveform, silence gate, and `(bass, mid, treble)` band energies), and `PrecomputedTrackAnalysis` with cancellable background decoding via `octoking_audio::load_audio_file` (~25 fps with linear interpolation).
+- **Wired into Both Backends**: Extended `MediaBackend` with default `waveform_samples()` and `band_energies()` methods. Wired live PCM window analysis into `NativeAudioBackend` and cancellable background precomputation into `LibVlcBackend` (smoothly falling back only while decoding or on streams/unsupported containers; cleared immediately on `stop()`).
+
+### Retro Audio-Reactive Visualizers & Default Music Player (`crates/octoking-mod-player/`)
+- **6 Classic Retro Audio-Reactive Visualizers (`src/visualizers.rs`)**: Added `VisPreset` (`Neon Alchemy` default, `Bars & Waves`, `Cosmic Tunnel`, `Plasma Ribbons`, `OctoKing Pulse`, `Retro Oscilloscope`) with smooth 16-band spectrum + peak caps, 64-sample waveform, beat-transient pulse, ambient idle drift, cycle hotkey **`V`**, **`Auto-Cycle (30s)`**, and backward-compatible `PlayerPrefs` persistence (`#[serde(default)]`).
+- **Stage & Fullscreen Visualizer Integration (`src/lib.rs`)**: Enabled `show_video: true` by default so **Neon Alchemy** renders immediately in the stage viewport; clears `video_texture` on track switch or stop so switching from video to audio immediately shows the visualizer; added `Vis: <Preset>` / `Fullscreen (F)` overlay controls, Fullscreen HUD `Vis:` + `Auto-Cycle` toggles, right-click `Visualization` submenu, and updated `Video & Visuals` menu labels.
+- **Per-User Default Music Player Registration (`src/file_assoc.rs`)**: Added **`Tools -> Set as Default Music Player...`** modal registering `.mp3, .wav, .flac, .ogg, .m4a, .aac, .wma, .opus, .m3u, .m3u8` under per-user `HKCU` registry keys (no admin prompt required) pointing to standalone `octoking.exe --module player --open "%1"`, with `Register & Open Default Apps`, `Register Only`, and `Remove Registration` controls plus friendly non-Windows fallbacks. No trademark endorsement implied for Microsoft, Windows Media Player, VideoLAN, or Winamp.
+
+### Packaging & Verification
+- Bumped `Cargo.toml` and `packaging/octoking_setup.iss` to `0.9.0`.
+- `cargo test --workspace`: **155 / 155 tests passed** (`0` failed): `octoking-audio` (5), `octoking-core` (5), `octoking-media` (10), `octoking-mod-archive` (3), `octoking-mod-calc` (5), `octoking-mod-chess` (8), `octoking-mod-explorer` (11), `octoking-mod-image-viewer` (6), `octoking-mod-minesweeper` (11), `octoking-mod-notepad` (4), `octoking-mod-paint` (12), `octoking-mod-player` (10), `octoking-mod-programs` (3), `octoking-mod-puzzles` (7), `octoking-mod-search` (14), `octoking-mod-solitaire` (6), `octoking-mod-sound` (6), `octoking-mod-sudoku` (12), `octoking-ui` (17).
+- `cargo clippy -p octoking-ui -p octoking-media -p octoking-mod-player --all-targets --no-deps -- -D warnings`: **0 warnings, 0 errors**; `cargo clippy --workspace --all-targets --no-deps`: **exit 0, 0 errors** (pre-existing `crates/octoking-core/src/ipc.rs:72` lint noted).
+- Stripped release binary (`octoking.exe`): **16,311,808 bytes** (`15.56 MiB`).
+- Inno Setup installer (`OctoKing_Setup_v0.9.0.exe`): **6,059,239 bytes** (`5.78 MiB`).
+- Verified live OpenGL rendered UI across Desktop Hub (`[ ^ | _ | □ | X ]` 4-button titlebar, no `'T'` button) and Standalone **OctoKing Media Player** (`Neon Alchemy` visualizer, `Vis:`/`Fullscreen (F)` controls, EQ, Playlist, `Tools` menu).
+
+## v0.8.0 (2026-12-19)
+
+### New Tentacle #15: OctoKing Chess (`crates/octoking-mod-chess/`, `--module chess`)
+- **Open-Source Engine (`cozy-chess` `0.3.4`, MIT)**: Added full FIDE chess rules (castling, en passant, promotions, check, checkmate, stalemate, 50-move rule, insufficient material, threefold repetition), SAN move history, and an asynchronous background AI engine using tapered PeSTO Piece-Square Tables, iterative deepening Negamax + Alpha-Beta pruning, Quiescence search, MVV-LVA capture ordering, Zobrist Transposition Table, and a classic opening book.
+- **5 Variable Difficulty Levels vs the Purple Octopus ("OctoKing")**: `Lv 1: Baby Squid (~600)`, `Lv 2: Casual Tentacle (~1000)`, `Lv 3: Clever Kraken (~1400)`, `Lv 4: Royal OctoKing (~1800)`, and `Lv 5: Deep Sea Master (~2100+)`, plus `2-Player Local` pass-and-play mode.
+- **Expressive Animated Opponent & Crisp Custom Pieces**: Custom `egui::Painter` Staunton chess pieces (zero Unicode font glitches), 4 board themes (`Classic Walnut`, `Tournament Green`, `Retro Slate Blue`, `OctoKing Royal Purple`), animated crowned Purple Octopus portrait with mood expressions (`Idle`, `Thinking`, `HappyCapture`, `InCheck`, `Victorious`, `Defeated`, `Draw`) and playful speech bubble quips.
+- **Gameplay, Modals & Persistence**: Drag-and-drop and click-to-move, legal-move dots & capture rings, Pawn Promotion picker, Game Over modal, Statistics modal, Engine Info modal (`Order::Foreground`), `Undo (Ctrl+Z)`, `Hint (H)`, `Flip`, `Copy FEN`, captured pieces & material advantage, and `"chess_prefs"` persistence.
+
+### Core, Icons, Licensing & Packaging
+- Added `IconId::Chess` (`chess.ico` / `chess_64.png`, CLI aliases `octochess`, `king-chess`), updated `THIRD_PARTY_LICENSES.md` (`cozy-chess` MIT), `README.md` (`15 Modules`), `ARCHITECTURE.md`, and `packaging/octoking_setup.iss` (Start Menu & optional Desktop shortcuts).
+- `cargo test --workspace`: **135 / 135 tests passed** (`0` failed); `cargo clippy -p octoking-mod-chess --all-targets --no-deps -- -D warnings`: `0` warnings.
+- Stripped release binary (`octoking.exe`): **16,137,728 bytes** (`15.39 MiB`).
+- Inno Setup installer (`OctoKing_Setup_v0.8.0.exe`): **6,020,410 bytes** (`5.74 MiB`).
+- Verified live OpenGL rendered UI across **OctoKing Chess** (board, Staunton pieces, animated Purple Octopus portrait & quip, unclipped `Copy FEN` & status bar) and the 15-icon **Desktop Hub**.
+
+## v0.7.0 (2026-12-19)
+
+### Four New Classic Games & Puzzles (14 Modules Total, `ModuleCategory::Games`)
+- **OctoKing Minesweeper (`crates/octoking-mod-minesweeper/`, `--module minesweeper`)**: Classic mine-sweeping logic game with custom-painted 7-segment red LED counters (`-99` to `999`), clickable 3D smiley reset button (`Happy`, `Nervous`, `Cool`, `Dead`), first-click 3x3 safe generation, iterative flood-fill cascade, optional `?` marks, chording (middle-click, left+right, or clicking satisfied numbers), safe hint (`H`), `Beginner`/`Intermediate`/`Expert`/`Custom...` fields, foreground-ordered `Best Times` / `Custom Field` / `New Best Time!` modals, and persistent `"minesweeper_prefs"` settings.
+- **OctoKing Solitaire (`crates/octoking-mod-solitaire/`, `--module solitaire`)**: Classic Klondike solitaire on a rich green baize felt table with procedural painted suits/pips/court emblems (zero Unicode suit glyphs), 6 selectable retro card backs, Draw 1 / Draw 3, Standard & Vegas scoring (with optional cumulative bankroll), deterministic SplitMix64 seeded Deals, drag-and-drop plus click/double-click/right-click auto-send, unlimited Undo (`Ctrl+Z`), smart pulsing-gold Hint (`H`), Auto-Complete, victory bouncing-card cascade, and persistent `"solitaire_prefs"` statistics.
+- **OctoKing Sudoku (`crates/octoking-mod-sudoku/`, `--module sudoku`)**: Pure-Rust MRV bitmask solver and fast unique-solution generator (`count_solutions == 1`) across Easy/Medium/Hard/Expert plus deterministic Daily Puzzle (seeded from local date) and Custom Puzzle Entry (`Paste...`, `Validate & Play`). Features 3x3 pencil notes with auto-pruning, Auto-Fill Notes, toggleable peer/same-digit/conflict/mistake highlights, Smart Hint explanations (Naked/Hidden Singles & Reveal fallback), `P` pause curtain, Undo/Redo, clickable `1`–`9` remaining-count pad, and persistent `"sudoku_prefs"` statistics.
+- **Tim's Puzzle Box (`crates/octoking-mod-puzzles/`, `--module puzzles`)**: 3-in-1 classic logic & riddle collection specially crafted for Tim:
+  - **Picross / Nonograms**: 12 handcrafted color-reveal pixel-art puzzles (`5x5` and `10x10`) + random generator, bold 5-cell dividers, satisfied-line clue dimming, hover crosshairs, left-drag fill & right-drag painted `X` marks, Undo, Hint, Clear, and foreground Puzzle Picker.
+  - **Codebreaker / Mastermind**: 4/5-peg modes, 6 colorblind-friendly labeled pegs (`R`, `G`, `B`, `Y`, `P`, `O`), 10 guesses, toggleable duplicates, duplicate-safe black/white scoring, and persistent stats.
+  - **Tim's Riddle Vault**: 25 curated Logic/Wordplay/Lateral/Math riddles with category filter, normalized synonym-aware checker, 2-stage hints, Reveal Answer explanations, and `solved / 25` progress tracking.
+
+### Core, Icons, Shell & Packaging
+- Added `ModuleCategory::Games`, `IconId::{Minesweeper,Solitaire,Sudoku,Puzzles}`, CLI aliases (`mines`/`sweeper`, `klondike`/`cards`, `suduku`, `tim`/`tims-puzzles`/`riddles`/`nonogram`/`picross`/`mastermind`), 16x16 retro pixel-art sprites and `.ico`/`.png` assets, and Start Menu + optional Desktop `[Icons]` entries in `packaging/octoking_setup.iss`.
+- Fixed Solitaire suit geometry/inverted pips, foundation slot opaque pre-blended fills, Jack emblem symmetry, and stock badge placement, and anchored Tim's Puzzle Box bottom status bar cleanly above the utility strip after live OpenGL visual QA.
+- Bumped `Cargo.toml` and `packaging/octoking_setup.iss` to `0.7.0`.
+- `cargo test --workspace`: **127 / 127 tests passed** (`0` failed); strict `cargo clippy -p octoking-mod-minesweeper -p octoking-mod-solitaire -p octoking-mod-sudoku -p octoking-mod-puzzles -p octoking-ui -p octoking --all-targets --no-deps -- -D warnings`: `0` warnings; workspace clippy: `0` errors.
+- Stripped release binary (`octoking.exe`): **14,189,568 bytes** (`13.53 MiB`).
+- Inno Setup installer (`OctoKing_Setup_v0.7.0.exe`): **5,896,937 bytes** (`5.62 MiB`).
+- Verified live OpenGL rendered UI across Desktop Hub, Minesweeper, Solitaire, Sudoku, and Tim's Puzzle Box.
+
 ## v0.6.0 (2026-12-14)
 
 ### OctoKing Media Player (`crates/octoking-mod-player/`, `player`)

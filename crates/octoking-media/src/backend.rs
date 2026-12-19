@@ -224,5 +224,17 @@ pub trait MediaBackend: Send {
     fn take_video_frame(&mut self) -> Option<VideoFrame>;
     fn spectrum_levels(&self) -> [f32; 16];
 
+    fn waveform_samples(&self) -> [f32; 64] {
+        [0.0; 64]
+    }
+
+    fn band_energies(&self) -> (f32, f32, f32) {
+        let s = self.spectrum_levels();
+        let bass = s[0..4].iter().sum::<f32>() / 4.0;
+        let mid = s[4..10].iter().sum::<f32>() / 6.0;
+        let treble = s[10..16].iter().sum::<f32>() / 6.0;
+        (bass.clamp(0.0, 1.0), mid.clamp(0.0, 1.0), treble.clamp(0.0, 1.0))
+    }
+
     fn shutdown(&mut self);
 }
